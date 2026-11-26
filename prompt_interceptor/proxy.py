@@ -13,9 +13,9 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .bash_wrapper import patch_anthropic_body, patch_openai_body, is_windows_bash_mode
-from .config import get_config, effective_context_size
+from .config import get_config, effective_context_size, is_strata, backend_label
 from .interceptor import interceptor
-from .logger import TrafficLogger, _get_ollama_ps_info
+from .logger import TrafficLogger, _get_ollama_ps_info, _get_strata_model_info
 from .response_normalizer import (
     normalize_ollama_chat,
     normalize_openai_chat,
@@ -48,7 +48,8 @@ def _forward_headers(headers: Dict[str, str]) -> Dict[str, str]:
 
 def _cannot_connect_msg() -> str:
     """502 text naming the target, so a misconfigured host is obvious from the error."""
-    return f"Cannot connect to Ollama at {get_config().target}"
+    config = get_config()
+    return f"Cannot connect to {backend_label(config)} at {config.target}"
 
 
 def _httpx_timeout(timeout: float) -> httpx.Timeout:
@@ -357,6 +358,8 @@ async def _explain_ollama_error(
     as before; the original text is kept at the end of the message.
     """
     if status_code < 400:
+        return None
+    if is_strata(get_config()):   # the hint below is about Ollama's num_ctx truncation
         return None
     original = _ollama_error_text(error_json)
     if _NO_USER_QUERY_MARKER not in original:
@@ -888,12 +891,16 @@ async def _resolve_context_size(
     target: str,
     config_ctx: Optional[int],
 ) -> Optional[int]:
-    """Query /api/ps for the model's actual loaded context size; falls back to config."""
-    if model:
+    """The model's actual context size (Ollama: /api/ps, Strata: /v1/models); falls back to config."""
+    strata = is_strata(get_config())
+    if model or strata:
         try:
-            ps_info = await asyncio.to_thread(_get_ollama_ps_info, model, target)
-            if ps_info.get("context_size"):
-                return ps_info["context_size"]
+            if strata:
+                info = await asyncio.to_thread(_get_strata_model_info, model, target)
+            else:
+                info = await asyncio.to_thread(_get_ollama_ps_info, model, target)
+            if info.get("context_size"):
+                return info["context_size"]
         except Exception:
             pass
     return config_ctx

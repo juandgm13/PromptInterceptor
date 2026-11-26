@@ -16,7 +16,7 @@ Ollama (target: 11434)
 
 ### `prompt_interceptor/launcher.py`
 - tkinter desktop launcher
-- Server/client/context-size selection (model selector hidden for OpenCode 2.0+, which lists Ollama's models itself)
+- Server (Ollama / Strata) / client / context-size selection (model selector hidden for OpenCode 2.0+, which lists Ollama's models itself)
 - Starts Ollama with OLLAMA_NUM_CTX env var
 - Launches AI client terminal
 - Starts proxy + opens dashboard in browser
@@ -47,7 +47,7 @@ Ollama (target: 11434)
 - Configuration management
 - Loads config.json
 - Provides config getter/setter
-- Fields include: proxy_port, target, mode, context_size, inject_context_size, rules, dashboard_*
+- Fields include: proxy_port, target, backend (`ollama` | `strata`), mode, context_size, inject_context_size, rules, dashboard_*
 
 ### `prompt_interceptor/health.py`
 - Health check endpoints
@@ -99,6 +99,7 @@ python prompt_interceptor/main.py   # or: python -m prompt_interceptor.main
 Edit `prompt_interceptor/config.json`:
 - `proxy_port`: Port for proxy server (default: 8080)
 - `target`: Ollama target URL (default: http://localhost:11434)
+- `backend`: `"ollama"` (default) or `"strata"` (Strata on `http://127.0.0.1:8081`: no num_ctx injection, context read from `/v1/models`, OpenCode gets a `strata` provider; see `docs/strata.md`)
 - `mode`: `"passthrough"` or `"intercept"`
 - `context_size`: Context window injected as `options.num_ctx` into requests (overrides the client value; 0 = off)
 - `inject_context_size`: Enables the `context_size` override; the launcher sets it only for Python App (Only Proxy / Open Code / headless keep Ollama's default)
@@ -153,3 +154,5 @@ Edit `prompt_interceptor/config.json`:
 - `docs/api.md` - Full API reference with examples
 - `docs/configuration.md` - All configuration fields
 - `docs/rules.md` - Modifier/rule creation guide
+- `docs/strata.md` - Using Strata (from source, Windows, also offline) as the backend
+- `tools/strata/strata-check.bat` - Windows check: requirements, suggested Strata model for the detected RAM/GPU, START-HERE.bat command

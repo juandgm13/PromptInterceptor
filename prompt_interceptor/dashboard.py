@@ -198,7 +198,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
            style="height:48px;width:auto" onerror="this.style.display='none'">
       <div>
         <h1>PromptInterceptor Dashboard</h1>
-        <div class="subtitle">Ollama Traffic Interceptor for AI Clients</div>
+        <div class="subtitle" id="dashboard-subtitle">Ollama Traffic Interceptor for AI Clients</div>
       </div>
     </div>
     <div class="mode-controls">
@@ -991,6 +991,8 @@ async function loadStatus() {
     const data = await fetchJSON('/api/status');
     _proxyStatusData = data;
     const mode = data.proxy?.mode ?? '-';
+    const backendName = data.proxy?.backend === 'strata' ? 'Strata' : 'Ollama';
+    document.getElementById('dashboard-subtitle').textContent = backendName + ' Traffic Interceptor for AI Clients';
     document.getElementById('stat-mode').textContent = mode;
     document.getElementById('stat-modifiers').textContent = data.rules?.enabled_count ?? '-';
     document.getElementById('btn-passthrough').classList.toggle('active', mode === 'passthrough');
