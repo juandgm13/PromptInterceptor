@@ -203,7 +203,14 @@ foreach ($g in $gpus) {
     if ($g.VramGB -gt 0) { $line += "  $($g.VramGB) GB VRAM" }
     if ($g.Driver) { $line += "  driver $($g.Driver)" }
     if ($g.Cc -and $g.Cc -ne "-") { $line += "  compute $($g.Cc)" }
-    if ($g.Vendor -eq "NVIDIA") { Ok $line } elseif ($g.Vendor -eq "AMD") { Warn "$line  (AMD: lee docs/AMD_HIP.md de Strata; usa --backend hip)" } else { Info $line }
+    if ($g.Vendor -eq "NVIDIA") {
+        Ok $line
+        $drv = $null
+        try { $drv = [version]($g.Driver.Trim()) } catch {}
+        if ($drv -and $drv -lt [version]"580.65") {
+            Warn "Driver NVIDIA $($g.Driver) es anterior a 580.65: el motor precompilado (CUDA 13) no arrancara. Actualiza el driver (sin internet: lleva el instalador desde otro PC)"
+        }
+    } elseif ($g.Vendor -eq "AMD") { Warn "$line  (AMD: lee docs/AMD_HIP.md de Strata; usa --backend hip)" } else { Info $line }
     if ($g.VramGB -gt $vram) { $vram = $g.VramGB; $gpuVendor = $g.Vendor }
 }
 if ($gpus.Count -gt 0 -and $vram -eq 0) { Warn "No se pudo leer la VRAM (sin nvidia-smi). Se supone 0 GB para la sugerencia." }
@@ -282,9 +289,10 @@ Out-Line "    1. cd /d `"$repo`""
 Out-Line ("    2. " + ((Format-Cmd $sugg.Main $usb) -replace ' --port \d+', '') + " --no-start --yes")
 Out-Line "       (E: = disco externo con ~$($sugg.Disk + 10) GB libres; --no-start descarga y prepara sin arrancar)"
 Out-Line "    3. terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels"
-Out-Line "    4. Copia al disco el instalador python-3.12.x-amd64.exe y la carpeta $repo entera."
+Out-Line "    4. Copia al disco el instalador python-3.12.x-amd64.exe, la carpeta $repo entera y el instalador"
+Out-Line "       del driver NVIDIA (580.65 o mas nuevo) para la GPU del PC sin internet."
 Out-Line "  En el PC SIN internet:"
-Out-Line "    5. Instala Python 3.12 en la MISMA ruta que en el otro PC (el .venv guarda rutas absolutas)."
+Out-Line "    5. Instala el driver NVIDIA y Python 3.12 en la MISMA ruta que en el otro PC (el .venv guarda rutas absolutas)."
 Out-Line "    6. Copia la carpeta a $repo y conecta el disco como E: (o copia Strata-data y cambia la ruta)."
 Out-Line "    7. En cmd, para que nada intente salir a internet:"
 Out-Line "         set PIP_NO_INDEX=1"
@@ -293,9 +301,9 @@ Out-Line "         set HF_HUB_OFFLINE=1"
 Out-Line "         set STRATA_OFFLINE=1"
 Out-Line ("    8. " + (Format-Cmd $sugg.Main $usb -offline))
 Out-Line "       (--setup reconfigura para la RAM y GPU de ESTE PC, p.ej. expertos en RAM con 64 GB)"
-Out-Line "  OJO: el motor se descarga para la GPU del PC donde se prepara. Si las GPU de los dos PC son de distinta"
-Out-Line "  marca o generacion, el motor copiado puede no valer: entonces hay que compilarlo (--build) con"
-Out-Line "  Visual Studio 2022 C++ y CUDA toolkit instalados a mano en el PC sin internet."
+Out-Line "  GPU distinta en cada PC (p.ej. RTX 3090 -> RTX 4090): el mismo motor sirve de RTX 20 a RTX 50."
+Out-Line "  Solo hay que compilar (--build, con Visual Studio 2022 C++ y CUDA toolkit) si cambias de marca"
+Out-Line "  (NVIDIA/AMD) o tu GPU es anterior a la RTX 20."
 Out-Line "  Si falta la capa MTP (Strata-data\mtp), anade --mtp off (funciona, pero algo mas lento)."
 
 Section "Comprobar y conectar con PromptInterceptor"

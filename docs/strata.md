@@ -87,11 +87,14 @@ START-HERE.bat --family qwen --model Q2_0 --context 131072 --data-dir E:\Strata-
 terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels
 ```
 
-Copia también al disco el instalador `python-3.12.x-amd64.exe` y la carpeta `C:\Strata` entera.
+Copia también al disco:
+- el instalador `python-3.12.x-amd64.exe`;
+- la carpeta `C:\Strata` entera (el motor va dentro, en `terminal\engine`);
+- el instalador del **driver NVIDIA 580.65 o más nuevo** para la GPU del PC sin internet.
 
 **En el PC sin internet:**
 
-1. Instala Python 3.12 en la **misma ruta** que en el otro PC (el `.venv` guarda rutas absolutas).
+1. Instala el driver NVIDIA y Python 3.12. Python, en la **misma ruta** que en el otro PC (el `.venv` guarda rutas absolutas).
 2. Copia la carpeta a `C:\Strata` y conecta el disco como `E:`.
 3. En `cmd`:
 
@@ -108,8 +111,11 @@ Copia también al disco el instalador `python-3.12.x-amd64.exe` y la carpeta `C:
    Por ejemplo, con 64 GB los expertos van en RAM, aunque el otro PC (32 GB) usara el modo low-RAM.
 
 Limitaciones:
-- **El motor se descarga para la GPU del PC donde se prepara.** Si las GPU de los dos PC son de marca o generación distintas, puede no servir.
-  Entonces hay que compilarlo en el PC sin internet (`--build`), con Visual Studio 2022 C++ y el CUDA toolkit instalados a mano.
+- **GPU distinta en cada PC** (por ejemplo, preparar con una RTX 3090 y usar en una RTX 4090): funciona.
+  El motor de Windows (variante `cuda13`) trae código para RTX 20, 30, 40 y 50.
+  Los ajustes de cada GPU se deciden al arrancar, y `--setup` rehace la configuración en el PC de destino.
+  Ese motor pide el driver **580.65 o más nuevo**; `strata-check.bat` avisa si el tuyo es más antiguo.
+- Solo hay que compilar el motor (`--build`, con Visual Studio 2022 C++ y el CUDA toolkit instalados a mano) si cambias de marca (NVIDIA ↔ AMD) o tu GPU es anterior a la RTX 20.
 - Si falta la capa MTP (`E:\Strata-data\mtp`), añade `--mtp off`. Funciona, pero un poco más lento.
 - Si ya tienes los ficheros GGUF del modelo en otra carpeta, `--gguf-dir CARPETA` los usa: comprueba su SHA-256 y no descarga nada.
 - Este proceso no está probado por Strata en un PC sin red; está montado a partir de sus opciones (`--no-start`, `--setup`, `--gguf-dir`, la política offline).
