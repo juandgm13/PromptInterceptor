@@ -9,7 +9,7 @@ AI Client (Claude Code / Open Code)
     ↓ (proxy_port: 8080)
 PromptInterceptor [FastAPI]
     ↓ (redirects/forwards)
-Ollama (target: 11434)
+Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 ```
 
 ## Core Modules
@@ -125,7 +125,7 @@ Edit `prompt_interceptor/config.json`:
 - `/` - Web UI
 - `/api/status` - Full status JSON
 - `/api/health` - Proxy health
-- `/api/target-health` - Ollama target health
+- `/api/target-health` - Target health (Ollama `GET /`, Strata `GET /health`)
 - `/api/mode` - Change proxy mode (POST)
 - `/api/rules` - List/create modifiers
 - `/api/rules/{index}` - Delete modifier (DELETE)

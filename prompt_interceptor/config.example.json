@@ -7,6 +7,7 @@
   "proxy_host": "0.0.0.0",
   "target": "http://127.0.0.1:11434",
   "target_port": 11434,
+  "backend": "ollama",
   "mode": "passthrough",
   "timeout": 300,
   "intercept_timeout": 30.0,

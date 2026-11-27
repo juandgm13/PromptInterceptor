@@ -1,7 +1,7 @@
 @echo off
-rem Strata - comprueba requisitos, sugiere modelo y da el comando de START-HERE.bat.
-rem No instala nada. Uso:
-rem   strata-check.bat [CARPETA_STRATA] [-DataDir E:\Strata-data] [-Port 8081] [--save]
+rem Strata - checks the requirements, suggests a model and prints the START-HERE.bat command.
+rem Installs nothing. Usage:
+rem   strata-check.bat [STRATA_FOLDER] [-DataDir E:\Strata-data] [-Port 8081] [--save]
 setlocal EnableDelayedExpansion
 set "ARGS="
 :loop

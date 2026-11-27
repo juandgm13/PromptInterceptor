@@ -1,14 +1,14 @@
 <#
-  strata-check.ps1 - Comprueba si este PC puede usar Strata (desde el codigo fuente),
-  sugiere un modelo segun la RAM y la GPU detectadas y escribe el comando de
-  START-HERE.bat listo para copiar. No instala ni cambia nada.
+  strata-check.ps1 - Checks whether this PC can run Strata (from source), suggests a
+  model for the detected RAM and GPU and prints the START-HERE.bat command ready to
+  copy. It installs and changes nothing.
 
-  Uso (normalmente a traves de strata-check.bat):
-    strata-check.bat                       -> busca START-HERE.bat aqui o en .\Strata
-    strata-check.bat C:\Strata             -> carpeta del repo Strata
+  Usage (normally through strata-check.bat):
+    strata-check.bat                       -> looks for START-HERE.bat here or in .\Strata
+    strata-check.bat C:\Strata             -> the Strata repository folder
     strata-check.bat C:\Strata -DataDir E:\Strata-data -Save
 
-  Parametros de prueba (simulan el hardware): -FakeRamGB 64 -FakeVramGB 24 -FakeGpuName "RTX 3090" -FakeOnline 0
+  Test parameters (simulated hardware): -FakeRamGB 64 -FakeVramGB 24 -FakeGpuName "RTX 3090" -FakeOnline 0
 #>
 [CmdletBinding()]
 param(
@@ -32,15 +32,15 @@ function Out-Line([string]$text = "", [string]$color = "") {
     $script:Report.Add($text)
     if ($color) { Write-Host $text -ForegroundColor $color } else { Write-Host $text }
 }
-function Ok([string]$t)   { Out-Line "  [OK]     $t" "Green" }
-function Warn([string]$t) { Out-Line "  [AVISO]  $t" "Yellow" }
-function Miss([string]$t) { $script:Missing++; Out-Line "  [FALTA]  $t" "Red" }
-function Info([string]$t) { Out-Line "  [INFO]   $t" "Gray" }
+function Ok([string]$t)   { Out-Line "  [OK]      $t" "Green" }
+function Warn([string]$t) { Out-Line "  [WARN]    $t" "Yellow" }
+function Miss([string]$t) { $script:Missing++; Out-Line "  [MISSING] $t" "Red" }
+function Info([string]$t) { Out-Line "  [INFO]    $t" "Gray" }
 function Section([string]$t) { Out-Line ""; Out-Line "== $t ==" "Cyan" }
 
 $IsWin = ($env:OS -eq "Windows_NT")
 
-# ---------------------------------------------------------------- deteccion
+# ---------------------------------------------------------------- detection
 
 function Get-RamGB {
     if ($FakeRamGB -ge 0) { return [double]$FakeRamGB }
@@ -56,11 +56,11 @@ function Get-RamGB {
 }
 
 function Get-Gpus {
-    # Devuelve objetos @{Name; VramGB; Driver; Cc; Vendor}
+    # Returns objects @{Name; VramGB; Driver; Cc; Vendor}
     $list = @()
     if ($FakeVramGB -ge 0) {
-        $name = $(if ($FakeGpuName) { $FakeGpuName } else { "GPU simulada" })
-        return ,@([pscustomobject]@{ Name = $name; VramGB = [double]$FakeVramGB; Driver = "simulado"; Cc = "8.6"; Vendor = "NVIDIA" })
+        $name = $(if ($FakeGpuName) { $FakeGpuName } else { "Simulated GPU" })
+        return ,@([pscustomobject]@{ Name = $name; VramGB = [double]$FakeVramGB; Driver = "simulated"; Cc = "8.6"; Vendor = "NVIDIA" })
     }
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
     if ($smi) {
@@ -81,9 +81,9 @@ function Get-Gpus {
     if ($list.Count -eq 0 -and $IsWin) {
         try {
             foreach ($v in Get-CimInstance Win32_VideoController -ErrorAction Stop) {
-                $vendor = "otra"
+                $vendor = "other"
                 if ($v.Name -match 'AMD|Radeon') { $vendor = "AMD" } elseif ($v.Name -match 'Intel|Arc') { $vendor = "Intel" } elseif ($v.Name -match 'NVIDIA|GeForce|RTX') { $vendor = "NVIDIA" }
-                # AdapterRAM es de 32 bits: con 4 GB o mas da un valor falso, por eso no se usa para decidir.
+                # AdapterRAM is 32-bit: from 4 GB on it reports a wrong value, so it is not used to decide.
                 $list += [pscustomobject]@{ Name = $v.Name; VramGB = 0; Driver = $v.DriverVersion; Cc = "-"; Vendor = $vendor }
             }
         } catch {}
@@ -108,7 +108,7 @@ function Test-Online([string]$h) {
         $req.Method = "HEAD"; $req.Timeout = 6000
         $resp = $req.GetResponse(); $resp.Close(); return $true
     } catch [System.Net.WebException] {
-        # Una respuesta HTTP (404, 403...) tambien demuestra que hay conexion.
+        # An HTTP answer (404, 403...) also proves there is a connection.
         return ($null -ne $_.Exception.Response)
     } catch { return $false }
 }
@@ -148,26 +148,26 @@ function Find-StrataDir {
     return $null
 }
 
-# ---------------------------------------------------------------- sugerencia de modelo
+# ---------------------------------------------------------------- model suggestion
 
 function Get-Suggestion([double]$ram, [double]$vram) {
-    # Tabla de Strata docs/MODELS.md: Qwen3.8-Flash-Next necesita RAM >= expertos + ~10 GB
-    # (Q2_0 34 GB, IQ2_XS 35.5 GB); Inkling-2-Mini SQ-20/15/10 esta hecho para 24/16/12 GB de VRAM.
+    # Strata's docs/MODELS.md: Qwen3.8-Flash-Next needs RAM >= experts + ~10 GB
+    # (Q2_0 34 GB, IQ2_XS 35.5 GB); Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
     if ($ram -ge 48) {
         $alt = $null
-        if ($ram -ge 56) { $alt = @{ Family = "qwen"; Model = "IQ2_XS"; Extra = ""; Why = "algo mas de calidad, algo menos de velocidad (expertos 35.5 GB en RAM)" } }
+        if ($ram -ge 56) { $alt = @{ Family = "qwen"; Model = "IQ2_XS"; Extra = ""; Why = "a bit more quality, a bit less speed (35.5 GB of experts in RAM)" } }
         return @{
-            Main = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "Qwen3.8-Flash-Next, el mas rapido: expertos (34 GB) en RAM, lo caliente en la GPU" }
+            Main = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "Qwen3.8-Flash-Next, the fastest: experts (34 GB) in RAM, the hot ones on the GPU" }
             Alt = $alt; Disk = 82
         }
     }
     if ($vram -ge 23) {
         $alt = $null
-        if ($ram -ge 30) { $alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = "--low-ram on"; Why = "modelo mas grande, pero lee expertos del SSD: bastante mas lento" } }
-        return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-20"; Extra = ""; Why = "Inkling-2-Mini SQ-20 (19.3 GB): cabe entero en una GPU de 24 GB" }; Alt = $alt; Disk = 25 }
+        if ($ram -ge 30) { $alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = "--low-ram on"; Why = "bigger model, but it reads experts from the SSD: much slower" } }
+        return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-20"; Extra = ""; Why = "Inkling-2-Mini SQ-20 (19.3 GB): fits entirely on a 24 GB GPU" }; Alt = $alt; Disk = 25 }
     }
-    if ($vram -ge 15) { return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-15"; Extra = ""; Why = "Inkling-2-Mini SQ-15 (14.3 GB), hecho para 16 GB de VRAM" }; Alt = $null; Disk = 20 } }
-    return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-10"; Extra = ""; Why = "Inkling-2-Mini SQ-10 (10.5 GB), hecho para 12 GB de VRAM (con menos, modo hibrido)" }; Alt = $null; Disk = 16 }
+    if ($vram -ge 15) { return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-15"; Extra = ""; Why = "Inkling-2-Mini SQ-15 (14.3 GB), made for 16 GB of VRAM" }; Alt = $null; Disk = 20 } }
+    return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-10"; Extra = ""; Why = "Inkling-2-Mini SQ-10 (10.5 GB), made for 12 GB of VRAM (hybrid mode with less)" }; Alt = $null; Disk = 16 }
 }
 
 function Format-Cmd($s, [string]$dataDir, [switch]$offline) {
@@ -178,26 +178,26 @@ function Format-Cmd($s, [string]$dataDir, [switch]$offline) {
     return "START-HERE.bat $start--family $($s.Family) --model $($s.Model)$ctx$extra --port $Port --data-dir `"$dataDir`""
 }
 
-# ---------------------------------------------------------------- informe
+# ---------------------------------------------------------------- report
 
-Out-Line "Strata - comprobacion de requisitos para este PC (no se instala nada)" "Cyan"
-Out-Line ("Fecha: " + (Get-Date -Format "yyyy-MM-dd HH:mm") + "   Equipo: " + $env:COMPUTERNAME)
+Out-Line "Strata - requirements check for this PC (nothing is installed)" "Cyan"
+Out-Line ("Date: " + (Get-Date -Format "yyyy-MM-dd HH:mm") + "   Computer: " + $env:COMPUTERNAME)
 
-Section "Sistema"
+Section "System"
 if ($IsWin) {
-    if ([Environment]::Is64BitOperatingSystem) { Ok "Windows de 64 bits" } else { Miss "Windows de 64 bits (Strata no funciona en 32 bits)" }
-} else { Warn "No es Windows: este script esta pensado para Windows (en Linux usa ./setup.sh --check)" }
+    if ([Environment]::Is64BitOperatingSystem) { Ok "64-bit Windows" } else { Miss "64-bit Windows (Strata does not run on 32-bit)" }
+} else { Warn "Not Windows: this script is meant for Windows (on Linux use ./setup.sh --check)" }
 
 $ram = Get-RamGB
-if ($ram -ge 48) { Ok "RAM: $ram GB" } elseif ($ram -ge 30) { Warn "RAM: $ram GB (Qwen3.8-Flash-Next solo en modo low-RAM)" } else { Warn "RAM: $ram GB (poca: modelos pequenos)" }
+if ($ram -ge 48) { Ok "RAM: $ram GB" } elseif ($ram -ge 30) { Warn "RAM: $ram GB (Qwen3.8-Flash-Next only in low-RAM mode)" } else { Warn "RAM: $ram GB (low: small models only)" }
 
 $avx2 = Test-Avx2
-if ($avx2 -eq $true) { Ok "CPU con AVX2" } elseif ($avx2 -eq $false) { Miss "CPU sin AVX2: los motores precompilados lo necesitan (ver docs/OLDER_GPUS.md de Strata)" } else { Info "No se pudo comprobar AVX2" }
+if ($avx2 -eq $true) { Ok "CPU with AVX2" } elseif ($avx2 -eq $false) { Miss "CPU without AVX2: the ready-made engines need it (see Strata's docs/OLDER_GPUS.md)" } else { Info "Could not check AVX2" }
 
-Section "Graficos"
+Section "Graphics"
 $gpus = Get-Gpus
 $vram = 0; $gpuVendor = ""
-if ($gpus.Count -eq 0) { Miss "No se encontro una GPU (ni nvidia-smi). Instala el driver de NVIDIA." }
+if ($gpus.Count -eq 0) { Miss "No GPU found (nor nvidia-smi). Install the NVIDIA driver." }
 foreach ($g in $gpus) {
     $line = "$($g.Name)"
     if ($g.VramGB -gt 0) { $line += "  $($g.VramGB) GB VRAM" }
@@ -208,45 +208,45 @@ foreach ($g in $gpus) {
         $drv = $null
         try { $drv = [version]($g.Driver.Trim()) } catch {}
         if ($drv -and $drv -lt [version]"580.65") {
-            Warn "Driver NVIDIA $($g.Driver) es anterior a 580.65: el motor precompilado (CUDA 13) no arrancara. Actualiza el driver (sin internet: lleva el instalador desde otro PC)"
+            Warn "NVIDIA driver $($g.Driver) is older than 580.65: the ready-made engine (CUDA 13) will not start. Update the driver (offline: bring the installer from another PC)"
         }
-    } elseif ($g.Vendor -eq "AMD") { Warn "$line  (AMD: lee docs/AMD_HIP.md de Strata; usa --backend hip)" } else { Info $line }
+    } elseif ($g.Vendor -eq "AMD") { Warn "$line  (AMD: read Strata's docs/AMD_HIP.md; use --backend hip)" } else { Info $line }
     if ($g.VramGB -gt $vram) { $vram = $g.VramGB; $gpuVendor = $g.Vendor }
 }
-if ($gpus.Count -gt 0 -and $vram -eq 0) { Warn "No se pudo leer la VRAM (sin nvidia-smi). Se supone 0 GB para la sugerencia." }
-if ($gpus.Count -gt 1) { Info "Varias GPU: START-HERE.bat --gpus 0,1 las usa juntas (ver docs/MULTI_GPU.md)" }
+if ($gpus.Count -gt 0 -and $vram -eq 0) { Warn "Could not read the VRAM (no nvidia-smi). Assuming 0 GB for the suggestion." }
+if ($gpus.Count -gt 1) { Info "Several GPUs: START-HERE.bat --gpus 0,1 uses them together (see Strata's docs/MULTI_GPU.md)" }
 
-Section "Herramientas"
+Section "Tools"
 $py = Get-PythonVersion
 if ($py) {
     $parts = $py.Text -split ' '
     $v = [version]($parts[0]); $bits = $parts[1]
-    if ($v -ge [version]"3.10" -and $bits -eq "64") { Ok "Python $($parts[0]) de 64 bits ($($py.Cmd))" }
-    else { Miss "Python $($parts[0]) $bits bits: hace falta 3.10+ de 64 bits" }
-} else { Warn "Python no encontrado. START-HERE.bat intenta instalarlo con winget (necesita internet); sin internet instala python-3.12.x-amd64.exe a mano" }
+    if ($v -ge [version]"3.10" -and $bits -eq "64") { Ok "Python $($parts[0]) 64-bit ($($py.Cmd))" }
+    else { Miss "Python $($parts[0]) $bits-bit: 64-bit Python 3.10+ is needed" }
+} else { Warn "Python not found. START-HERE.bat tries to install it with winget (needs internet); offline, install python-3.12.x-amd64.exe by hand" }
 
-if (Get-Command git -ErrorAction SilentlyContinue) { Ok ("Git: " + ((& git --version) -join ' ')) } else { Warn "Git no encontrado (solo hace falta para clonar y para UPDATE.bat; un ZIP del codigo tambien vale)" }
+if (Get-Command git -ErrorAction SilentlyContinue) { Ok ("Git: " + ((& git --version) -join ' ')) } else { Warn "Git not found (only needed to clone and for UPDATE.bat; a source ZIP works too)" }
 
 $vsOk = $false
 $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 if ($IsWin -and (Test-Path $vswhere)) {
     $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property catalog_productLineVersion 2>$null
-    if ($vs) { $vsOk = $true; Info "Visual Studio $vs con C++ (solo hace falta si hay que compilar el motor)" }
+    if ($vs) { $vsOk = $true; Info "Visual Studio $vs with C++ (only needed to build the engine)" }
 }
-if (-not $vsOk) { Info "Sin Visual Studio C++: no hace falta si hay motor precompilado para tu GPU (lo normal)" }
-if (Get-Command nvcc -ErrorAction SilentlyContinue) { Info ("CUDA toolkit: " + ((& nvcc --version | Select-String 'release') -join ' ')) } else { Info "Sin CUDA toolkit: no hace falta con el motor precompilado" }
+if (-not $vsOk) { Info "No Visual Studio C++: not needed when there is a ready-made engine for your GPU (the usual case)" }
+if (Get-Command nvcc -ErrorAction SilentlyContinue) { Info ("CUDA toolkit: " + ((& nvcc --version | Select-String 'release') -join ' ')) } else { Info "No CUDA toolkit: not needed with the ready-made engine" }
 
-Section "Red y puertos"
+Section "Network and ports"
 $online = (Test-Online "huggingface.co") -and (Test-Online "github.com")
-if ($online) { Ok "Internet: huggingface.co y github.com responden" } else { Warn "Sin internet (o bloqueado): sigue los pasos SIN INTERNET de abajo" }
-if (Test-PortInUse $Port) { Warn "El puerto $Port ya esta en uso (Strata ya corriendo u otro programa). Elige otro con -Port" } else { Ok "Puerto $Port libre para Strata" }
-if (Test-PortInUse $ProxyPort) { Info "Puerto $ProxyPort en uso (probablemente PromptInterceptor): bien, Strata va en $Port" } else { Info "Puerto $ProxyPort libre (PromptInterceptor lo usara)" }
-if ($Port -eq $ProxyPort) { Miss "Strata y PromptInterceptor no pueden usar el mismo puerto ($Port)" }
+if ($online) { Ok "Internet: huggingface.co and github.com answer" } else { Warn "No internet (or blocked): follow the OFFLINE steps below" }
+if (Test-PortInUse $Port) { Warn "Port $Port is already in use (Strata already running, or another program). Pick another with -Port" } else { Ok "Port $Port is free for Strata" }
+if (Test-PortInUse $ProxyPort) { Info "Port $ProxyPort in use (probably PromptInterceptor): fine, Strata goes on $Port" } else { Info "Port $ProxyPort is free (PromptInterceptor will use it)" }
+if ($Port -eq $ProxyPort) { Miss "Strata and PromptInterceptor cannot use the same port ($Port)" }
 
-Section "Repositorio de Strata"
+Section "Strata repository"
 $repo = Find-StrataDir
-if ($repo) { Ok "START-HERE.bat encontrado en $repo" }
-else { Warn "No se encontro START-HERE.bat. Clona con: git clone https://github.com/Niko1221/Strata.git C:\Strata  (o pasa la carpeta como primer argumento)" ; $repo = "C:\Strata" }
+if ($repo) { Ok "START-HERE.bat found in $repo" }
+else { Warn "START-HERE.bat not found. Clone with: git clone https://github.com/Niko1221/Strata.git C:\Strata  (or pass the folder as the first argument)" ; $repo = "C:\Strata" }
 
 $sugg = Get-Suggestion $ram $vram
 if (-not $DataDir) {
@@ -257,67 +257,67 @@ try { $drive = [System.IO.Path]::GetPathRoot($DataDir) } catch {}
 if ($IsWin -and $drive) {
     try {
         $free = [math]::Round((New-Object System.IO.DriveInfo($drive)).AvailableFreeSpace / 1GB, 0)
-        if ($free -ge $sugg.Disk + 10) { Ok "Espacio libre en $drive : $free GB (hacen falta ~$($sugg.Disk) GB)" }
-        else { Miss "Espacio libre en $drive : $free GB; el modelo sugerido necesita ~$($sugg.Disk) GB (elige otra unidad con -DataDir)" }
-    } catch { Info "No se pudo leer el espacio libre de $drive" }
+        if ($free -ge $sugg.Disk + 10) { Ok "Free space on $drive : $free GB (~$($sugg.Disk) GB needed)" }
+        else { Miss "Free space on $drive : $free GB; the suggested model needs ~$($sugg.Disk) GB (pick another drive with -DataDir)" }
+    } catch { Info "Could not read the free space on $drive" }
 }
 
-# ---------------------------------------------------------------- sugerencia
+# ---------------------------------------------------------------- suggestion
 
-Section "Modelo sugerido (RAM $ram GB, VRAM $vram GB)"
+Section "Suggested model (RAM $ram GB, VRAM $vram GB)"
 Out-Line ("  -> " + $sugg.Main.Family + " " + $sugg.Main.Model + ": " + $sugg.Main.Why) "White"
-if ($sugg.Alt) { Out-Line ("     alternativa: " + $sugg.Alt.Family + " " + $sugg.Alt.Model + " " + $sugg.Alt.Extra + ": " + $sugg.Alt.Why) }
+if ($sugg.Alt) { Out-Line ("     alternative: " + $sugg.Alt.Family + " " + $sugg.Alt.Model + " " + $sugg.Alt.Extra + ": " + $sugg.Alt.Why) }
 if ($sugg.Main.Family -eq "qwen") {
-    Out-Line "  Referencia medida por Strata en una RTX 3090 24 GB (prompt / salida, tok/s, +-20%, no es una garantia):"
+    Out-Line "  Reference measured by Strata on an RTX 3090 24 GB (prompt / output, tok/s, +-20%, not a guarantee):"
     Out-Line "      Q2_0     32K ~521/~130   128K ~495/~100   262K ~453/~85"
     Out-Line "      IQ2_XS   32K ~451/~103   128K ~430/~85    262K ~398/~78"
 }
-if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: comprueba en la guia de Strata que tu tarjeta y este modelo estan soportados" }
+if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: check in Strata's guides that your card and this model are supported" }
 
-# ---------------------------------------------------------------- comandos
+# ---------------------------------------------------------------- commands
 
-Section "Comando (con internet)"
+Section "Command (with internet)"
 Out-Line "  cd /d `"$repo`""
 Out-Line ("  " + (Format-Cmd $sugg.Main $DataDir))
-Out-Line "  START-HERE.bat descarga Python (si falta), los paquetes, el motor y el modelo (~$($sugg.Disk) GB) y lo arranca."
-Out-Line "  Despues, para arrancarlo otra vez: el run-*.bat que deja en la carpeta, o START-HERE.bat sin argumentos."
+Out-Line "  START-HERE.bat downloads Python (if missing), the packages, the engine and the model (~$($sugg.Disk) GB) and starts it."
+Out-Line "  To start it again later: the run-*.bat it leaves in the folder, or START-HERE.bat without arguments."
 
-Section "Pasos SIN INTERNET (preparar en un PC con internet y copiar)"
+Section "OFFLINE steps (prepare on a PC with internet and copy)"
 $usb = "E:\Strata-data"
-Out-Line "  En el PC CON internet (misma ruta del repo en los dos PC, p.ej. $repo):"
+Out-Line "  On the PC WITH internet (same repository path on both PCs, e.g. $repo):"
 Out-Line "    1. cd /d `"$repo`""
 Out-Line ("    2. " + ((Format-Cmd $sugg.Main $usb) -replace ' --port \d+', '') + " --no-start --yes")
-Out-Line "       (E: = disco externo con ~$($sugg.Disk + 10) GB libres; --no-start descarga y prepara sin arrancar)"
+Out-Line "       (E: = external disk with ~$($sugg.Disk + 10) GB free; --no-start downloads and prepares without starting)"
 Out-Line "    3. terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels"
-Out-Line "    4. Copia al disco el instalador python-3.12.x-amd64.exe, la carpeta $repo entera y el instalador"
-Out-Line "       del driver NVIDIA (580.65 o mas nuevo) para la GPU del PC sin internet."
-Out-Line "  En el PC SIN internet:"
-Out-Line "    5. Instala el driver NVIDIA y Python 3.12 en la MISMA ruta que en el otro PC (el .venv guarda rutas absolutas)."
-Out-Line "    6. Copia la carpeta a $repo y conecta el disco como E: (o copia Strata-data y cambia la ruta)."
-Out-Line "    7. En cmd, para que nada intente salir a internet:"
+Out-Line "    4. Copy to the disk the python-3.12.x-amd64.exe installer, the whole $repo folder and the"
+Out-Line "       NVIDIA driver installer (580.65 or newer) for the GPU of the offline PC."
+Out-Line "  On the PC WITHOUT internet:"
+Out-Line "    5. Install the NVIDIA driver, and Python 3.12 in the SAME path as on the other PC (the .venv stores absolute paths)."
+Out-Line "    6. Copy the folder to $repo and connect the disk as E: (or copy Strata-data and change the path)."
+Out-Line "    7. In cmd, so that nothing tries to reach the internet:"
 Out-Line "         set PIP_NO_INDEX=1"
 Out-Line "         set PIP_FIND_LINKS=E:\wheels"
 Out-Line "         set HF_HUB_OFFLINE=1"
 Out-Line "         set STRATA_OFFLINE=1"
 Out-Line ("    8. " + (Format-Cmd $sugg.Main $usb -offline))
-Out-Line "       (--setup reconfigura para la RAM y GPU de ESTE PC, p.ej. expertos en RAM con 64 GB)"
-Out-Line "  GPU distinta en cada PC (p.ej. RTX 3090 -> RTX 4090): el mismo motor sirve de RTX 20 a RTX 50."
-Out-Line "  Solo hay que compilar (--build, con Visual Studio 2022 C++ y CUDA toolkit) si cambias de marca"
-Out-Line "  (NVIDIA/AMD) o tu GPU es anterior a la RTX 20."
-Out-Line "  Si falta la capa MTP (Strata-data\mtp), anade --mtp off (funciona, pero algo mas lento)."
+Out-Line "       (--setup reconfigures for THIS PC's RAM and GPU, e.g. experts in RAM with 64 GB)"
+Out-Line "  A different GPU on each PC (e.g. RTX 3090 -> RTX 4090): the same engine works from RTX 20 to RTX 50."
+Out-Line "  You only need to build it (--build, with Visual Studio 2022 C++ and the CUDA toolkit) if you switch"
+Out-Line "  vendor (NVIDIA/AMD) or your GPU is older than the RTX 20 series."
+Out-Line "  If the MTP layer is missing (Strata-data\mtp), add --mtp off (it works, a little slower)."
 
-Section "Comprobar y conectar con PromptInterceptor"
+Section "Check and connect PromptInterceptor"
 Out-Line "  curl http://127.0.0.1:$Port/health"
 Out-Line "  curl http://127.0.0.1:$Port/v1/models"
-Out-Line "  PromptInterceptor: en el launcher elige el servidor 'Strata' con host 127.0.0.1:$Port"
-Out-Line "  (o en prompt_interceptor\config.json: `"backend`": `"strata`", `"target`": `"http://127.0.0.1:$Port`")."
+Out-Line "  PromptInterceptor: in the launcher choose Server 'Strata' with host 127.0.0.1:$Port"
+Out-Line "  (or in prompt_interceptor\config.json: `"backend`": `"strata`", `"target`": `"http://127.0.0.1:$Port`")."
 
 Out-Line ""
-if ($script:Missing -gt 0) { Out-Line "Resultado: faltan $($script:Missing) requisito(s) (marcados [FALTA])." "Red" }
-else { Out-Line "Resultado: no falta nada imprescindible." "Green" }
+if ($script:Missing -gt 0) { Out-Line "Result: $($script:Missing) requirement(s) missing (marked [MISSING])." "Red" }
+else { Out-Line "Result: nothing essential is missing." "Green" }
 
 if ($Save) {
     $outFile = Join-Path (Get-Location).Path "strata-check.txt"
     $script:Report | Set-Content -Path $outFile -Encoding UTF8
-    Write-Host "Informe guardado en $outFile"
+    Write-Host "Report saved to $outFile"
 }

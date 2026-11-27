@@ -2,21 +2,21 @@
 
 ## Proxy API (port 8080)
 
-These endpoints replicate the Ollama API. Point your AI client to `http://localhost:8080` instead of `http://localhost:11434`.
+These endpoints replicate the Ollama API and the OpenAI / Anthropic-compatible APIs. Point your AI client to `http://localhost:8080` instead of the server (`http://localhost:11434` for Ollama, `http://127.0.0.1:8081` for [Strata](strata.md)). Requests are forwarded to `config.target`, whichever `config.backend` is.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Proxy health check |
 | `GET` | `/status` | Full system status (proxy + target + rules) |
 | `GET` | `/dashboard` | Redirect to dashboard UI |
-| `GET` | `/api/models` | List available models from Ollama |
+| `GET` | `/api/models` | List available models from the target (Ollama `/api/tags`; Strata `/v1/models`, each entry with `name` set to its `id`) |
 | `POST` | `/api/chat` | Chat completion (non-streaming) — rules applied in intercept mode |
 | `POST` | `/api/generate` | Text generation (non-streaming) — rules applied in intercept mode |
 | `POST` | `/api/chat/stream` | Chat completion with streaming — rules applied in intercept mode |
 | `POST` | `/api/generate/stream` | Text generation with streaming — rules applied in intercept mode |
-| `POST` | `/v1/messages` | Anthropic-compatible messages endpoint — forwarded to Ollama |
-| `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions — forwarded to Ollama |
-| `ANY` | `/{path}` | Pass-through: any other path (e.g. `/api/tags`, `/api/ps`) is forwarded to Ollama as-is and logged to disk |
+| `POST` | `/v1/messages` | Anthropic-compatible messages endpoint — forwarded to the target |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions — forwarded to the target. With Ollama, `options.num_ctx` may be injected (`inject_context_size`); with Strata never |
+| `ANY` | `/{path}` | Pass-through: any other path (e.g. `/api/tags`, `/api/ps`, Strata's `/v1/models`) is forwarded to the target as-is and logged to disk |
 
 ### Example: Chat Request
 
@@ -60,8 +60,10 @@ The dashboard web UI uses these endpoints internally. You can also call them dir
 |--------|------|-------------|
 | `GET` | `/api/status` | Full status JSON |
 | `GET` | `/api/health` | Proxy health |
-| `GET` | `/api/target-health` | Ollama target health |
+| `GET` | `/api/target-health` | Target health (Ollama: `GET /`; Strata: `GET /health`) |
 | `GET` | `/api/stats` | Alias for `/api/status` |
+
+`/api/status` includes `proxy.backend` (`"ollama"` or `"strata"`) next to `proxy.target` and `proxy.mode`; the dashboard uses it for its subtitle.
 
 ### Mode
 
