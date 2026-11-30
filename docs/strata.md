@@ -64,7 +64,7 @@ START-HERE.bat --family qwen --model Q2_0 --context 131072 --port 8081 --data-di
   - the engine for your GPU (from GitHub);
   - the model (66-76 GB from Hugging Face);
   - the MTP draft layer (~6 GB).
-- Then it starts the model. To start it again later, use the `run-<model>.bat` it leaves in the folder. To update, run `UPDATE.bat`.
+- Then it starts the model. To start it again later, use [`strata-launcher.bat`](#starting-it-again-strata-launcherbat) (or the `run-<model>.bat` it leaves in the folder, for this PC only). To update, run `UPDATE.bat`.
 - You only need Visual Studio 2022 C++ and the CUDA toolkit when there is no ready-made engine for your GPU.
 
 Check that it answers:
@@ -74,26 +74,62 @@ curl http://127.0.0.1:8081/health
 curl http://127.0.0.1:8081/v1/models
 ```
 
-## Starting it again, on the local network
+## Starting it again: `strata-launcher.bat`
 
-After the first `START-HERE.bat` run, `tools\strata\strata-launcher.bat` starts the installed model again:
+`START-HERE.bat` installs and starts the model the first time. After that, start it with
+**`tools\strata\strata-launcher.bat`**. It works like a one-click start script for Ollama:
+it starts the model for this PC only or for the whole local network, and opens the port in Windows Firewall.
 
 ```bat
-tools\strata\strata-launcher.bat -StrataDir C:\Strata              :: network mode, port 8081
-tools\strata\strata-launcher.bat -StrataDir C:\Strata -Local       :: this PC only
-tools\strata\strata-launcher.bat -StrataDir C:\Strata -ApiKey KEY  :: clients must send the key
+tools\strata\strata-launcher.bat -StrataDir C:\Strata                   :: local network, port 8081
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -Local            :: this PC only
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -Model q2_0       :: a given model, no question
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -ApiKey KEY       :: clients must send the key
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -Port 8082        :: another port
 ```
 
-- It runs the same command as the `run-<model>.bat` that setup wrote, with `--host` (`0.0.0.0`, or `127.0.0.1` with `-Local`) and `--port` added.
-  With one model installed it says which one it uses; with several it lists them and asks for a number (Enter = the most recently set up). `-Model q2_0` picks one without asking.
-- In network mode it creates the Windows Firewall rule `Strata Server <port>` the first time.
-  Windows asks for administrator rights only for that step; the server itself runs without them.
-- It prints the addresses to use from other PCs, and does not start a second copy when Strata already answers on the port.
-- The context and every other setting stay as setup saved them. To change them, run `START-HERE.bat --setup` again.
+### Options
 
-On the other PC, in the PromptInterceptor launcher choose **Engine: Strata** and enter the IP it printed as **Host**.
-With `-ApiKey`, the launcher's **Check Strata** cannot list the models yet (it sends no key), so use `config.json`
-(`"backend": "strata"`, `"target": "http://<IP>:8081"`) and put the key in your client.
+| Option | Default | What it does |
+|---|---|---|
+| `-StrataDir` | the current folder, `.\Strata`, `C:\Strata`, `%USERPROFILE%\Strata` or `%USERPROFILE%\Documents\Repositories\Strata` | The Strata folder (the one with `START-HERE.bat`). |
+| `-Local` | off (network mode) | Listen on `127.0.0.1` only. The firewall is not touched. |
+| `-Port` | `8081` | The port Strata listens on. `8080` is refused: it is PromptInterceptor's. |
+| `-Model` | asked when several models are installed | The model to start, as in its `run-<model>.bat` name (`-Model q2_0` for `run-q2_0.bat`). |
+| `-ApiKey` | none | Clients must send this key (`Authorization: Bearer KEY`). It is hidden in the printed command. |
+
+### What it does, step by step
+
+1. **Finds the installed models.** It looks for the `run-<model>.bat` files that setup writes, in `terminal\` and in the Strata folder.
+   - None: it asks you to run `START-HERE.bat` once first.
+   - One: it says `Using model: <name>`.
+   - Several: it lists them with the date each was set up and asks `Model number [1]`.
+     Enter takes 1, the most recently set up; `q` quits; any other answer asks again.
+2. **Builds the command.** It uses the same command as that `run-<model>.bat`, with `--host` and `--port` added.
+   It leaves out `--open`, so no browser opens.
+   The model files, the context and every other setting stay as setup saved them; to change them, run `START-HERE.bat --setup` again.
+3. **Opens the firewall** (network mode only). It creates the inbound rule `Strata Server <port>` (TCP) the first time.
+   - Windows asks for administrator rights only for this step; the server itself runs as you.
+   - If you refuse, the model still starts, but other PCs cannot reach it.
+   - Remove the rule with `netsh advfirewall firewall delete rule name="Strata Server 8081"` (as administrator).
+4. **Prints the addresses** to use from other PCs, for example `http://192.168.1.24:8081`.
+   Without `-ApiKey` it reminds you that anyone on your network can use the model.
+5. **Checks the port.**
+   - If Strata already answers there, it says so and does not start a second copy.
+   - If another program uses the port, it stops and asks you to pick another one with `-Port`.
+6. **Starts the server** in the same window. Loading the model can take a few minutes. Close the window, or press Ctrl+C, to stop it.
+
+### Connecting from another PC
+
+In the PromptInterceptor launcher on the other PC:
+1. choose **Engine: Strata**;
+2. enter the IP the launcher printed as **Host** (port 8081 is implied);
+3. click **Check Strata**.
+
+Check from that PC with `curl http://<IP>:8081/health`; it should answer `"status": "ok"`.
+
+With `-ApiKey`, the launcher's **Check Strata** cannot list the models yet, because it sends no key.
+In that case, edit `config.json` (`"backend": "strata"`, `"target": "http://<IP>:8081"`) and put the key in your client.
 
 ## A PC without internet: prepare and copy
 
