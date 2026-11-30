@@ -410,3 +410,83 @@ def test_persist_saves_key_only_with_strata(tmp_path, monkeypatch):
     assert win._persist_ui_config().strata_api_key == ""
     win.backend_var.set("Strata")
     assert win._persist_ui_config().strata_api_key == "secret"
+
+
+# ---------------------------------------------------------------------------
+# OpenCode 2.x config shape (providers / settings)
+# ---------------------------------------------------------------------------
+
+_USER_V2 = {
+    "providers": {
+        "ollama": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Ollama",
+            "settings": {"baseURL": "http://localhost:8080/v1", "timeout": False,
+                         "headerTimeout": False, "chunkTimeout": False},
+            "models": {"qwen3.8-27b_XS": {"name": "qwen3.8-27b_XS_128k", "limit": {"context": 131000}}},
+        }
+    }
+}
+
+
+def test_v2_file_gets_strata_in_providers_with_settings(tmp_path):
+    import copy
+    from prompt_interceptor.launcher import _write_opencode_config
+    (tmp_path / ".opencode").mkdir()
+    (tmp_path / ".opencode" / "opencode.json").write_text(json.dumps(_USER_V2), encoding="utf-8")
+    _write_opencode_config("q2_0", "http://localhost:8080", work_dir=str(tmp_path),
+                           backend="strata", context=131072, api_key="secret")
+    data = json.loads((tmp_path / ".opencode" / "opencode.json").read_text(encoding="utf-8"))
+    assert "provider" not in data
+    assert data["providers"]["ollama"] == copy.deepcopy(_USER_V2["providers"]["ollama"])
+    strata = data["providers"]["strata"]
+    assert strata["npm"] == "@ai-sdk/openai-compatible"
+    assert strata["settings"] == {"baseURL": "http://localhost:8080/v1", "timeout": False,
+                                  "headerTimeout": False, "chunkTimeout": False, "apiKey": "secret"}
+    assert "options" not in strata
+    assert strata["models"]["q2_0"]["limit"] == {"context": 131072, "input": 126976, "output": 16384}
+
+
+def test_v2_by_version_when_file_is_empty(monkeypatch):
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    out = _apply_opencode_provider({}, "q2_0", "http://localhost:8080", backend="strata", context=0, version="2.0.29")
+    assert out["providers"]["strata"]["settings"]["baseURL"] == "http://localhost:8080/v1"
+    assert "provider" not in out
+
+
+def test_v1_shape_for_old_or_unknown_version():
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    for version in ("1.17.4", None):
+        out = _apply_opencode_provider({}, "q2_0", "http://localhost:8080", backend="strata", version=version)
+        assert out["provider"]["strata"]["options"]["baseURL"] == "http://localhost:8080/v1"
+        assert "providers" not in out
+
+
+def test_existing_v1_file_stays_v1_even_with_v2_version():
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    existing = {"provider": {"ollama": {"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "x"}}}}
+    out = _apply_opencode_provider(existing, "q2_0", "http://localhost:8080", backend="strata", version="2.1.0")
+    assert "providers" not in out and "strata" in out["provider"]
+
+
+def test_v2_api_key_removed_from_settings_when_cleared():
+    import copy
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    cfg = _apply_opencode_provider(copy.deepcopy(_USER_V2), "q2_0", "http://localhost:8080", backend="strata", api_key="k")
+    assert cfg["providers"]["strata"]["settings"]["apiKey"] == "k"
+    cfg = _apply_opencode_provider(cfg, "q2_0", "http://localhost:8080", backend="strata", api_key="")
+    assert "apiKey" not in cfg["providers"]["strata"]["settings"]
+
+
+def test_package_key_follows_siblings_and_user_names_are_kept():
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    existing = {"providers": {
+        "other": {"package": "@opencode/ai/providers/openai-compatible", "settings": {}},
+        "ollama": {"package": "@opencode/ai/providers/openai-compatible", "settings": {"baseURL": "old"},
+                   "models": {"llama3": {"name": "My Llama"}}}}}
+    out = _apply_opencode_provider(existing, "q2_0", "http://localhost:8080", backend="strata")
+    assert out["providers"]["strata"]["package"] == "@opencode/ai/providers/openai-compatible"
+    assert "npm" not in out["providers"]["strata"]
+    out = _apply_opencode_provider(out, "llama3", "http://localhost:8080", backend="ollama")
+    assert out["providers"]["ollama"]["models"]["llama3"]["name"] == "My Llama"
+    assert out["providers"]["ollama"]["settings"]["baseURL"] == "http://localhost:8080/v1"

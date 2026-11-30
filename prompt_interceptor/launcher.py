@@ -250,6 +250,7 @@ def _write_opencode_config_wsl(model: str, proxy_url: str, backend: str = "ollam
     except Exception:
         existing = {}
 
+    # The detected version is the Windows CLI's and says nothing about the WSL one: the file decides.
     _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key)
     existing.setdefault("$schema", "https://opencode.ai/config.json")
 
@@ -375,37 +376,69 @@ def _strata_opencode_limits(context: int) -> dict:
     }
 
 
+_OPENCODE_TIMEOUT_KEYS = ("timeout", "headerTimeout", "chunkTimeout")
+
+
+def _opencode_uses_v2(existing: dict, version: str | None = None) -> bool:
+    """True for OpenCode 2.x's config shape ("providers" with "settings"), False for 1.x ("provider" with "options").
+
+    The file decides first: one that already has "providers" is a 2.x file, one with only "provider" a 1.x file.
+    An empty file follows the detected OpenCode version (2.0+ -> 2.x); an unknown version keeps the 1.x shape.
+    """
+    if isinstance(existing.get("providers"), dict):
+        return True
+    if isinstance(existing.get("provider"), dict):
+        return False
+    return _opencode_auto_models(version)
+
+
 def _apply_opencode_provider(existing: dict, model: str, proxy_url: str,
-                             backend: str = "ollama", context: int = 0, api_key: str = "") -> dict:
-    """Add/update the provider entry for the backend in an opencode.json dict (in place; returned)."""
-    providers = existing.setdefault("provider", {})
-    if backend == "strata":
-        entry = providers.setdefault("strata", {
-            "npm": "@ai-sdk/openai-compatible",
-            "name": "Strata (via PromptInterceptor)",
-        })
-        options = entry.setdefault("options", {})
-        options["baseURL"] = f"{proxy_url}/v1"
+                             backend: str = "ollama", context: int = 0, api_key: str = "",
+                             version: str | None = None) -> dict:
+    """Add/update the provider entry for the backend in an opencode.json dict (in place; returned).
+
+    Writes OpenCode 2.x's shape (providers.<name>.settings) or 1.x's (provider.<name>.options), see
+    _opencode_uses_v2. Merges into what is there: keys the user added (timeouts, names) are kept.
+    """
+    v2 = _opencode_uses_v2(existing, version)
+    providers = existing.setdefault("providers" if v2 else "provider", {})
+    conn_key = "settings" if v2 else "options"
+    name = "strata" if backend == "strata" else "ollama"
+    siblings = [e for k, e in providers.items() if k != name and isinstance(e, dict)]
+
+    entry = providers.get(name)
+    if not isinstance(entry, dict):
+        entry = {}
+        # Package key in the style the file already uses ("npm" or "package"); "npm" by default.
+        pkg_key = next((k for e in siblings for k in ("npm", "package") if k in e), "npm")
+        entry[pkg_key] = next((e[pkg_key] for e in siblings if pkg_key in e), "@ai-sdk/openai-compatible")
+        entry["name"] = "Strata (via PromptInterceptor)" if name == "strata" else "Ollama"
+        providers[name] = entry
+
+    conn = entry.setdefault(conn_key, {})
+    conn["baseURL"] = f"{proxy_url}/v1"
+    if name == "strata":
+        # A long Strata prompt must not be cut by a client timeout: reuse the ones set on another provider.
+        for e in siblings:
+            for k in _OPENCODE_TIMEOUT_KEYS:
+                if k in (e.get(conn_key) or {}) and k not in conn:
+                    conn[k] = e[conn_key][k]
         # OpenCode sends it as Authorization: Bearer; the proxy forwards it to Strata unchanged.
         if api_key:
-            options["apiKey"] = api_key
+            conn["apiKey"] = api_key
         else:
-            options.pop("apiKey", None)
-        if model:
-            model_entry = {"name": model, "tool_call": True}
+            conn.pop("apiKey", None)
+
+    if model:
+        models = entry.setdefault("models", {})
+        model_entry = models.get(model) if isinstance(models.get(model), dict) else {}
+        model_entry.setdefault("name", model)
+        if name == "strata":
+            model_entry["tool_call"] = True
             limits = _strata_opencode_limits(context)
             if limits:
-                model_entry["limit"] = limits
-            entry.setdefault("models", {})[model] = model_entry
-        return existing
-    ollama = providers.setdefault("ollama", {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "Ollama",
-    })
-    ollama.setdefault("options", {})["baseURL"] = f"{proxy_url}/v1"
-    # OpenCode 2.0+ lists Ollama's models itself, so no model is pinned here.
-    if model:
-        ollama.setdefault("models", {})[model] = {"name": model}
+                model_entry["limit"] = {**(model_entry.get("limit") or {}), **limits}
+        models[model] = model_entry
     return existing
 
 
@@ -488,7 +521,8 @@ def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "",
     except (json.JSONDecodeError, OSError):
         existing = {}
 
-    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key)
+    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key,
+                             version=_CLIENT_VERSIONS.get("opencode"))
 
     # Enforce key order: $schema first, then shell (Windows only), then the rest
     existing.pop("$schema", None)

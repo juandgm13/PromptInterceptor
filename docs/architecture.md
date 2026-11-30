@@ -101,7 +101,7 @@ The desktop launcher (`python -m prompt_interceptor`) uses a sequential 3-step w
 |----------------|-----------|
 | **Engine** | The inference engine: **Ollama** or **Strata** (saved as `config.backend`). Changing it relabels Step 1 (title, host label, Check button), clears the model list, locks Step 2 until the next check and rebuilds the AI Client list (`_refresh_client_list`): **Python App (Ollama)** is hidden with Strata. |
 | **Host** | IP or hostname of the server (default: `127.0.0.1`); `host:port` for a non-default port (defaults: 11434 Ollama, 8081 Strata). |
-| **API Key** *(Strata only)* | Shown only when the engine is Strata (`_refresh_api_key_row`). Saved as `config.strata_api_key`; sent as `Authorization: Bearer` by the Check (`_fetch_strata_models`, which returns `None` on 401/403) and by the proxy's own `/v1/models` lookups (`strata_auth_headers`), and written into the `strata` provider of `opencode.json` as `options.apiKey`. Never added to client requests. |
+| **API Key** *(Strata only)* | Shown only when the engine is Strata (`_refresh_api_key_row`). Saved as `config.strata_api_key`; sent as `Authorization: Bearer` by the Check (`_fetch_strata_models`, which returns `None` on 401/403) and by the proxy's own `/v1/models` lookups (`strata_auth_headers`), and written into the `strata` provider of `opencode.json` as `apiKey` (in `settings` for OpenCode 2.x, `options` for 1.x). Never added to client requests. |
 | **Check Ollama / Check Strata** | Connects to the server, fetches its models (Ollama `/api/tags`; Strata `/v1/models`, keeping each model's `context_length`), and unlocks Step 2. If the server is not running, start it manually (`ollama serve`, or Strata's `run-<model>.bat`) and click again. A Strata port equal to the proxy port is refused. |
 
 ### Step 2 — AI Client
@@ -116,7 +116,7 @@ The desktop launcher (`python -m prompt_interceptor`) uses a sequential 3-step w
 | **Use venv** *(Python App)* | Checkbox: auto-detects `.venv` or `venv` in App Dir and uses that interpreter. |
 | **Ollama Env Var** *(Python App)* | Env var the app reads for the Ollama host (e.g. `OLLAMA_HOST`). Set to `http://localhost:<proxy_port>` at launch. |
 | **Context Size** *(Python App)* | Injected as `options.num_ctx` into the Python App's requests (4k–256k, default 32k). Only Proxy / Open Code keep Ollama's default. Hidden with Strata. |
-| **Launch Client** | Opens a terminal with the correct command and environment. **Open Code (CLI)**: writes `~/.config/opencode/opencode.json` with the proxy URL, launches `opencode` in a terminal (with Strata: a `strata` provider and `opencode --model strata/<id>`). **Python App**: sets the configured env var to the proxy URL and runs the command. Unlocks Step 3. |
+| **Launch Client** | Opens a terminal with the correct command and environment. **Open Code (CLI)**: writes `~/.config/opencode/opencode.json` with the proxy URL (merged into the file; OpenCode 2.x shape `providers` / `settings` when the file uses it or OpenCode is 2.0+, else 1.x `provider` / `options`, see `_opencode_uses_v2`), launches `opencode` in a terminal (with Strata: a `strata` provider and `opencode --model strata/<id>`). **Python App**: sets the configured env var to the proxy URL and runs the command. Unlocks Step 3. |
 
 ### Step 3 — Dashboard
 

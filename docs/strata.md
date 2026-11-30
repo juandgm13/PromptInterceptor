@@ -129,7 +129,7 @@ In the PromptInterceptor launcher on the other PC:
 
 Check from that PC with `curl http://<IP>:8081/health`; it should answer `"status": "ok"`.
 
-With a key, **Check Strata** sends it, and the launcher writes it into OpenCode's config (see [Configure PromptInterceptor](#configure-promptinterceptor)).
+With a key, **Check Strata** sends it, and the launcher writes it into OpenCode's config (see [Configure PromptInterceptor and OpenCode](#configure-promptinterceptor-and-opencode)).
 A wrong or missing key is reported as "Strata needs an API key (or the key is wrong)".
 
 ## A PC without internet: prepare and copy
@@ -179,20 +179,39 @@ Notes and limits:
 - Strata has not tested this procedure on a PC without a network; it is built from its options (`--no-start`, `--setup`, `--gguf-dir`, the offline policy).
   If a step fails, the `START-HERE.bat` message says what it tried to download.
 
-## Configure PromptInterceptor
+## Configure PromptInterceptor and OpenCode
 
-**Launcher** (`python -m prompt_interceptor`):
+Two different files are involved. Keep them apart:
+
+| File | Who reads it | What it says |
+|---|---|---|
+| `prompt_interceptor/config.json` | PromptInterceptor | Where the proxy forwards to: `backend`, `target`, `strata_api_key` |
+| `opencode.json` (`~/.config/opencode/` or `<work dir>/.opencode/`) | OpenCode | Where OpenCode sends its requests: the proxy (`http://localhost:8080/v1`), never Strata directly |
+
+OpenCode talks to the proxy, and the proxy talks to Strata. So OpenCode's `baseURL` is the proxy's address,
+exactly as with Ollama, and only PromptInterceptor's `config.json` knows that Strata is behind it.
+
+### With the launcher (recommended)
+
+Run `python -m prompt_interceptor`:
 1. In Step 1 choose **Engine: Strata**. (**Python App** disappears from the AI Client list: it only speaks Ollama's API.)
-2. Enter the host `127.0.0.1` (port 8081 is implied) or `127.0.0.1:PORT`. If Strata requires a key, fill **API Key** (shown only with Strata). Click **Check Strata**.
-3. Pick the model and launch OpenCode.
+2. Enter the host `127.0.0.1` (port 8081 is implied) or `IP:PORT`. If Strata requires a key, fill **API Key** (shown only with Strata).
+3. Click **Check Strata**, pick the model and launch Open Code.
 
-The launcher writes a `strata` provider into `opencode.json`. It carries the Strata model and its
-`limit.context`, `limit.input` and `limit.output`, taken from the `context_length` that `/v1/models` reports.
-OpenCode needs `limit.input` to compact the conversation. The launcher then opens `opencode --model strata/<id>`.
-With an API key it also sets the provider's `options.apiKey`, so OpenCode sends `Authorization: Bearer <key>` and the proxy forwards it to Strata; clearing the field removes it.
-Your `ollama` provider is left untouched.
+The launcher saves `config.json` and writes the `strata` provider into `opencode.json` for you, then opens `opencode --model strata/<id>`:
+- **Shape:** it writes OpenCode 2.x's shape (`providers` / `settings`) when your file already uses it or the detected OpenCode is 2.0 or newer,
+  and 1.x's (`provider` / `options`) otherwise.
+- **Merging:** it merges into your file. Your `ollama` provider and anything you added stay as they are.
+  A new `strata` entry copies the package key (`npm` or `package`) and the `timeout` / `headerTimeout` / `chunkTimeout` settings from
+  your other provider, so a long Strata prompt is not cut by a client timeout.
+- **Limits:** the model gets `limit.context`, `limit.input` and `limit.output` from the `context_length` that `/v1/models` reports.
+  OpenCode needs `limit.input` to compact the conversation.
+- **API key:** with one, it sets `apiKey` in `settings` (or `options`), so OpenCode sends `Authorization: Bearer <key>` and the proxy
+  forwards it to Strata. Clearing the field removes it.
 
-**Without the launcher** (`prompt_interceptor/config.json`):
+### By hand
+
+**1. PromptInterceptor's `prompt_interceptor/config.json`:**
 
 ```json
 {
@@ -204,12 +223,43 @@ Your `ollama` provider is left untouched.
 
 `strata_api_key` is only needed when Strata was started with a key. `config.json` is not committed to git.
 
-With `backend: "strata"`:
-- no `options.num_ctx` is injected, because Strata fixes the context when it starts (`--context`);
-- the dashboard's context % uses the `context_length` from `GET /v1/models`;
-- the target health check uses `GET /health`;
-- the dashboard's GPU column stays empty, because Strata has no `/api/ps`;
-- the client's `Authorization` header is forwarded unchanged. If Strata has a key, every client must send it (the launcher sets it for OpenCode).
+**2. OpenCode's `opencode.json`** (2.x shape). Add a `strata` provider next to your `ollama` one; both point at the proxy:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama",
+      "settings": { "baseURL": "http://localhost:8080/v1", "timeout": false, "headerTimeout": false, "chunkTimeout": false },
+      "models": { "qwen3.8-27b_XS": { "name": "qwen3.8-27b_XS_128k", "limit": { "context": 131000 } } }
+    },
+    "strata": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Strata",
+      "settings": { "baseURL": "http://localhost:8080/v1", "timeout": false, "headerTimeout": false, "chunkTimeout": false },
+      "models": {
+        "<model id>": { "name": "Qwen3.8-Flash-Next Q2_0", "limit": { "context": 131072, "input": 126976, "output": 16384 } }
+      }
+    }
+  }
+}
+```
+
+- **`<model id>`:** the `id` that `curl http://127.0.0.1:8081/v1/models` prints.
+- **`limit`:** `context` is its `context_length`; `input` is `context - 4096`; `output` is `context / 8`, at least 4096.
+  This is what Strata's own OpenCode adapter uses.
+- **With an API key:** add `"apiKey": "<key>"` inside `settings`.
+- **Choosing the model:** in OpenCode choose `strata/<model id>`. Both providers reach whatever engine PromptInterceptor's `config.json`
+  points at, so pick the provider that matches the engine you started.
+
+### What changes in the proxy with `backend: "strata"`
+
+- No `options.num_ctx` is injected, because Strata fixes the context when it starts (`--context`).
+- The dashboard's context % uses the `context_length` from `GET /v1/models`.
+- The target health check uses `GET /health`.
+- The dashboard's GPU column stays empty, because Strata has no `/api/ps`.
+- The client's `Authorization` header is forwarded unchanged. If Strata has a key, every client must send it (the launcher sets it for OpenCode).
   The proxy uses `strata_api_key` only for its own `/v1/models` lookups (models list, context %), and never adds it to a client's request,
   so a client without the key is still refused by Strata, even through the proxy.
 - **Python App** keeps speaking Ollama's native API, so it does not work with Strata.
