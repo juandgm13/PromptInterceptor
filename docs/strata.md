@@ -74,6 +74,27 @@ curl http://127.0.0.1:8081/health
 curl http://127.0.0.1:8081/v1/models
 ```
 
+## Starting it again, on the local network
+
+After the first `START-HERE.bat` run, `tools\strata\strata-launcher.bat` starts the installed model again:
+
+```bat
+tools\strata\strata-launcher.bat -StrataDir C:\Strata              :: network mode, port 8081
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -Local       :: this PC only
+tools\strata\strata-launcher.bat -StrataDir C:\Strata -ApiKey KEY  :: clients must send the key
+```
+
+- It runs the same command as the `run-<model>.bat` that setup wrote, with `--host` (`0.0.0.0`, or `127.0.0.1` with `-Local`) and `--port` added.
+  With several models installed it takes the newest; pick one with `-Model q2_0`.
+- In network mode it creates the Windows Firewall rule `Strata Server <port>` the first time.
+  Windows asks for administrator rights only for that step; the server itself runs without them.
+- It prints the addresses to use from other PCs, and does not start a second copy when Strata already answers on the port.
+- The context and every other setting stay as setup saved them. To change them, run `START-HERE.bat --setup` again.
+
+On the other PC, in the PromptInterceptor launcher choose **Server: Strata** and enter the IP it printed as **Host**.
+With `-ApiKey`, the launcher's **Check Strata** cannot list the models yet (it sends no key), so use `config.json`
+(`"backend": "strata"`, `"target": "http://<IP>:8081"`) and put the key in your client.
+
 ## A PC without internet: prepare and copy
 
 Once installed, Strata needs no internet to serve the model. It is the installation that needs internet,

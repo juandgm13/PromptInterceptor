@@ -158,7 +158,7 @@ Strata runs large mixture-of-experts models (for example Qwen3.8-Flash-Next) wit
 See [docs/strata.md](docs/strata.md) for which model fits your PC, the measured speeds, and installing on a PC without internet.
 
 1. On Windows, run `tools\strata\strata-check.bat C:\Strata`: it checks the PC, suggests a model for its RAM and GPU, and prints the command
-2. Start Strata on port 8081, for example: `START-HERE.bat --family qwen --model Q2_0 --context 131072 --port 8081`
+2. Start Strata on port 8081, for example: `START-HERE.bat --family qwen --model Q2_0 --context 131072 --port 8081`. Later, `tools\strata\strata-launcher.bat` starts it again, also for other PCs on your network (it opens the firewall port)
 3. Run `python -m prompt_interceptor`
 4. Step 1: choose **Server: Strata**, host `127.0.0.1` → click **Check Strata**
 5. Step 2: select **Open Code (CLI)**, pick the model and a work directory → click **Launch Client**
