@@ -14,7 +14,7 @@ import shutil
 
 import httpx
 
-from .config import get_config, effective_context_size
+from .config import get_config, effective_context_size, is_strata, strata_auth_headers
 
 # Max in-flight request timers kept in memory (see TrafficLogger.start_timer).
 _MAX_TIMERS = 512
@@ -181,6 +181,52 @@ def _get_ollama_ps_info(model: str, target: str) -> Dict[str, Any]:
     return {}
 
 
+def _get_strata_model_info(model: Optional[str], target: str,
+                           headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """
+    Query a Strata server's GET /v1/models for the served model's context size.
+
+    Strata reports the context it was started with as ``context_length`` (also ``limit.context``).
+    The entry whose id or alias equals ``model`` wins; otherwise the first text model (Strata serves
+    one model). Returns {"context_size": int} or {} on failure. Strata has no GPU/CPU offload report,
+    so ``offload`` is never set. ``headers`` defaults to the configured Strata API key.
+    """
+    if headers is None:
+        headers = strata_auth_headers(get_config())
+    try:
+        with httpx.Client(timeout=3.0) as client:
+            r = client.get(f"{target}/v1/models", headers=headers)
+            if r.status_code != 200:
+                return {}
+            entries = [m for m in (r.json().get("data") or []) if isinstance(m, dict)]
+    except Exception:
+        return {}
+
+    def _ctx(entry: Dict[str, Any]) -> Optional[int]:
+        for value in (entry.get("context_length"), (entry.get("limit") or {}).get("context"),
+                      entry.get("max_model_len")):
+            if isinstance(value, (int, float)) and value > 0:
+                return int(value)
+        return None
+
+    chosen = None
+    if model:
+        chosen = next((m for m in entries if m.get("id") == model or model in (m.get("aliases") or [])), None)
+    if chosen is None:
+        chosen = next((m for m in entries if _ctx(m)), None)
+    ctx = _ctx(chosen) if chosen else None
+    return {"context_size": ctx} if ctx else {}
+
+
+def get_target_model_info(model: Optional[str], target: str, strata: bool = False) -> Dict[str, Any]:
+    """Runtime info of the model at ``target``: Ollama's /api/ps, or Strata's /v1/models."""
+    if strata:
+        return _get_strata_model_info(model, target)
+    if not model:
+        return {}
+    return _get_ollama_ps_info(model, target)
+
+
 class TrafficLogger:
     """Logger for capturing HTTP traffic."""
 
@@ -284,8 +330,8 @@ class TrafficLogger:
 
         # Query /api/ps for the loaded model's actual num_ctx and GPU/CPU offload
         ps_info: Dict[str, Any] = {}
-        if model_name:
-            ps_info = _get_ollama_ps_info(model_name, self.config.target)
+        if model_name or is_strata(self.config):
+            ps_info = get_target_model_info(model_name, self.config.target, is_strata(self.config))
 
         ctx = ps_info.get("context_size") or effective_context_size(self.config)
         # Use prompt_tokens as numerator: measures context fill *before* generation,

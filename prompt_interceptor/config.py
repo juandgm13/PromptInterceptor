@@ -5,7 +5,7 @@ Configuration management for PromptInterceptor.
 import json
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Config(BaseModel):
@@ -24,6 +24,16 @@ class Config(BaseModel):
     # Target Ollama server
     target: str = "http://localhost:11434"
     target_port: int = 11434
+
+    # What runs at `target`: "ollama" (default) or "strata" (Strata's OpenAI/Anthropic-compatible
+    # server, https://github.com/Niko1221/Strata). With "strata" the context size is fixed when the
+    # model starts, so no num_ctx is injected, and the context is read from GET /v1/models.
+    backend: str = "ollama"
+
+    # API key of a Strata server started with --api-key (strata-launcher.bat -ApiKey). Used by the
+    # launcher's Check and written into opencode.json, and by the proxy's own /v1/models lookups.
+    # Never added to client requests: clients send their own Authorization header, which is forwarded.
+    strata_api_key: str = ""
 
     # Proxy mode: "passthrough" or "intercept"
     mode: str = "passthrough"
@@ -57,7 +67,7 @@ class Config(BaseModel):
     # Request paths left out of the dashboard's Live Prompts table unless the viewer
     # ticks "Show model discovery". OpenCode 2.0+ polls these constantly to list models.
     # They are still proxied and logged to disk.
-    dashboard_hidden_paths: List[str] = Field(default_factory=lambda: ["/api/tags", "/api/show"])
+    dashboard_hidden_paths: List[str] = Field(default_factory=lambda: ["/api/tags", "/api/show", "/api/version"])
 
     # Context usage alert
     context_alert_enabled: bool = True
@@ -90,6 +100,13 @@ class Config(BaseModel):
 
     # Launcher: environment variable name the Python app uses to configure the Ollama host
     python_app_env_var: str = "OLLAMA_HOST"
+
+    @field_validator("backend", mode="before")
+    @classmethod
+    def _normalise_backend(cls, value: Any) -> str:
+        """Lower-case the backend; anything unknown falls back to "ollama" so an old config still loads."""
+        text = str(value or "ollama").strip().lower()
+        return text if text in ("ollama", "strata") else "ollama"
 
 
 # Location of config.json. Read at call time so tests can point it elsewhere.
@@ -148,8 +165,39 @@ def reload_config():
     _config = load_config()
 
 
+BACKENDS = ("ollama", "strata")
+
+# Default target port per backend (Strata's own default is 8080, the proxy's port, so 8081 is used).
+BACKEND_DEFAULT_PORTS = {"ollama": 11434, "strata": 8081}
+
+BACKEND_LABELS = {"ollama": "Ollama", "strata": "Strata"}
+
+
+def is_strata(config: Config) -> bool:
+    """True when the target is a Strata server."""
+    return (getattr(config, "backend", "ollama") or "ollama").lower() == "strata"
+
+
+def backend_label(config: Config) -> str:
+    """Human name of the configured backend, for messages ("Ollama" / "Strata")."""
+    return BACKEND_LABELS.get((getattr(config, "backend", "ollama") or "ollama").lower(), "Ollama")
+
+
+def strata_auth_headers(config: Config) -> Dict[str, str]:
+    """Authorization header for the proxy's own requests to Strata ({} for Ollama or without a key)."""
+    key = (getattr(config, "strata_api_key", "") or "").strip()
+    if is_strata(config) and key:
+        return {"Authorization": f"Bearer {key}"}
+    return {}
+
+
 def effective_context_size(config: Config) -> Optional[int]:
-    """context_size when the num_ctx override is active, else None (Ollama's default applies)."""
+    """context_size when the num_ctx override is active, else None (Ollama's default applies).
+
+    Always None for Strata: its context is set when the model starts and num_ctx means nothing to it.
+    """
+    if is_strata(config):
+        return None
     if config.inject_context_size and config.context_size > 0:
         return config.context_size
     return None

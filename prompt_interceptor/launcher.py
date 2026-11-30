@@ -22,7 +22,7 @@ from .client_versions import (
     OPENCODE_MAX_VERSION,
     OPENCODE_MIN_VERSION,
 )
-from .config import get_config, save_config
+from .config import get_config, save_config, BACKEND_DEFAULT_PORTS, BACKEND_LABELS
 from ._version import __version__
 
 _LOCALHOST_HOSTS = {"127.0.0.1", "localhost"}
@@ -32,7 +32,7 @@ _DEFAULT_OLLAMA_PORT = 11434
 
 def _parse_ollama_host(text: str, default_port: int = _DEFAULT_OLLAMA_PORT) -> tuple:
     """
-    Normalise whatever the user typed in the "Ollama Host" field.
+    Normalise whatever the user typed in the engine's "Host" field (Ollama or Strata).
 
     Accepts "192.168.1.50", "192.168.1.50:11434", "http://192.168.1.50:11434"
     and "my-server.local". Returns (target_url, hostname), where target_url
@@ -234,7 +234,8 @@ def _warn_wsl_firewall(host_ip: str, port: int) -> None:
     )
 
 
-def _write_opencode_config_wsl(model: str, proxy_url: str) -> None:
+def _write_opencode_config_wsl(model: str, proxy_url: str, backend: str = "ollama", context: int = 0,
+                               api_key: str = "") -> None:
     """Write/update opencode.json inside WSL via stdin pipe."""
     read_cmd = "cat ~/.config/opencode/opencode.json 2>/dev/null || echo '{}'"
     try:
@@ -249,14 +250,8 @@ def _write_opencode_config_wsl(model: str, proxy_url: str) -> None:
     except Exception:
         existing = {}
 
-    providers = existing.setdefault("provider", {})
-    ollama = providers.setdefault("ollama", {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "Ollama",
-    })
-    ollama.setdefault("options", {})["baseURL"] = f"{proxy_url}/v1"
-    if model:
-        ollama.setdefault("models", {})[model] = {"name": model}
+    # The detected version is the Windows CLI's and says nothing about the WSL one: the file decides.
+    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key)
     existing.setdefault("$schema", "https://opencode.ai/config.json")
 
     config_json = json.dumps(existing, indent=2)
@@ -324,6 +319,129 @@ def _fetch_ollama_models(target: str) -> list:
         return []
 
 
+def _fetch_strata_models(target: str, api_key: str = ""):
+    """Sync query to Strata's GET /v1/models. Returns {model_id: context_length} ({} if unreachable),
+    or None when Strata refuses the key (401/403: no key given, or a wrong one).
+
+    Strata serves one model (plus its aliases) and reports the context it was started with, so the
+    OpenCode config can carry the real window. An image-generation entry (no context) is left out.
+    """
+    url = target + "/v1/models"
+    request = urllib.request.Request(url)
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
+    try:
+        with urllib.request.urlopen(request, timeout=3) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            print(f"[PromptInterceptor] Strata at {url} refused the API key ({exc.code})")
+            return None
+        print(f"[PromptInterceptor] Strata at {url} answered {exc.code}")
+        return {}
+    except urllib.error.URLError as exc:
+        print(f"[PromptInterceptor] Cannot reach Strata at {url}: {exc}")
+        return {}
+    except json.JSONDecodeError as exc:
+        print(f"[PromptInterceptor] Invalid JSON from Strata /v1/models: {exc}")
+        return {}
+    except Exception as exc:
+        print(f"[PromptInterceptor] Unexpected error fetching Strata models: {exc}")
+        return {}
+    models: dict = {}
+    for m in data.get("data") or []:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        outputs = (m.get("architecture") or {}).get("output_modalities") or ["text"]
+        if "text" not in outputs:
+            continue
+        ctx = m.get("context_length") or (m.get("limit") or {}).get("context") or 0
+        models[m["id"]] = int(ctx) if isinstance(ctx, (int, float)) else 0
+    return models
+
+
+# Mirrors Strata's own OpenCode config (terminal/strata_cli/launch/harness.py): OpenCode needs
+# limit.input to compact its conversation, and a 4,096 output cap breaks compaction on wide windows.
+_STRATA_OUTPUT_CAP = 4096
+
+
+def _strata_opencode_limits(context: int) -> dict:
+    """OpenCode's limit block for a Strata model with this context window ({} when unknown)."""
+    if not context or context <= 0:
+        return {}
+    return {
+        "context": context,
+        "input": max(1024, context - _STRATA_OUTPUT_CAP),
+        "output": max(_STRATA_OUTPUT_CAP, context // 8),
+    }
+
+
+_OPENCODE_TIMEOUT_KEYS = ("timeout", "headerTimeout", "chunkTimeout")
+
+
+def _opencode_uses_v2(existing: dict, version: str | None = None) -> bool:
+    """True for OpenCode 2.x's config shape ("providers" with "settings"), False for 1.x ("provider" with "options").
+
+    The file decides first: one that already has "providers" is a 2.x file, one with only "provider" a 1.x file.
+    An empty file follows the detected OpenCode version (2.0+ -> 2.x); an unknown version keeps the 1.x shape.
+    """
+    if isinstance(existing.get("providers"), dict):
+        return True
+    if isinstance(existing.get("provider"), dict):
+        return False
+    return _opencode_auto_models(version)
+
+
+def _apply_opencode_provider(existing: dict, model: str, proxy_url: str,
+                             backend: str = "ollama", context: int = 0, api_key: str = "",
+                             version: str | None = None) -> dict:
+    """Add/update the provider entry for the backend in an opencode.json dict (in place; returned).
+
+    Writes OpenCode 2.x's shape (providers.<name>.settings) or 1.x's (provider.<name>.options), see
+    _opencode_uses_v2. Merges into what is there: keys the user added (timeouts, names) are kept.
+    """
+    v2 = _opencode_uses_v2(existing, version)
+    providers = existing.setdefault("providers" if v2 else "provider", {})
+    conn_key = "settings" if v2 else "options"
+    name = "strata" if backend == "strata" else "ollama"
+    siblings = [e for k, e in providers.items() if k != name and isinstance(e, dict)]
+
+    entry = providers.get(name)
+    if not isinstance(entry, dict):
+        entry = {}
+        # Package key in the style the file already uses ("npm" or "package"); "npm" by default.
+        pkg_key = next((k for e in siblings for k in ("npm", "package") if k in e), "npm")
+        entry[pkg_key] = next((e[pkg_key] for e in siblings if pkg_key in e), "@ai-sdk/openai-compatible")
+        entry["name"] = "Strata (via PromptInterceptor)" if name == "strata" else "Ollama"
+        providers[name] = entry
+
+    conn = entry.setdefault(conn_key, {})
+    conn["baseURL"] = f"{proxy_url}/v1"
+    if name == "strata":
+        # A long Strata prompt must not be cut by a client timeout: reuse the ones set on another provider.
+        for e in siblings:
+            for k in _OPENCODE_TIMEOUT_KEYS:
+                if k in (e.get(conn_key) or {}) and k not in conn:
+                    conn[k] = e[conn_key][k]
+        # OpenCode sends it as Authorization: Bearer; the proxy forwards it to Strata unchanged.
+        if api_key:
+            conn["apiKey"] = api_key
+        else:
+            conn.pop("apiKey", None)
+
+    if model:
+        models = entry.setdefault("models", {})
+        model_entry = models.get(model) if isinstance(models.get(model), dict) else {}
+        model_entry.setdefault("name", model)
+        if name == "strata":
+            model_entry["tool_call"] = True
+            limits = _strata_opencode_limits(context)
+            if limits:
+                model_entry["limit"] = {**(model_entry.get("limit") or {}), **limits}
+        models[model] = model_entry
+    return existing
+
+
 def _start_proxy_thread():
     """Run the FastAPI proxy and dashboard servers in background threads."""
     try:
@@ -389,7 +507,8 @@ def _start_dashboard_thread():
         print(f"[PromptInterceptor] Dashboard thread error: {exc}")
 
 
-def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "") -> None:
+def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "",
+                           backend: str = "ollama", context: int = 0, api_key: str = "") -> None:
     """Write/update .opencode/opencode.json in work_dir (or ~/.config/opencode if no work_dir)."""
     if work_dir:
         config_path = Path(work_dir) / ".opencode" / "opencode.json"
@@ -402,15 +521,8 @@ def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "") -> No
     except (json.JSONDecodeError, OSError):
         existing = {}
 
-    providers = existing.setdefault("provider", {})
-    ollama = providers.setdefault("ollama", {
-        "npm": "@ai-sdk/openai-compatible",
-        "name": "Ollama",
-    })
-    ollama.setdefault("options", {})["baseURL"] = f"{proxy_url}/v1"
-    # OpenCode 2.0+ lists Ollama's models itself, so no model is pinned here.
-    if model:
-        ollama.setdefault("models", {})[model] = {"name": model}
+    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key,
+                             version=_CLIENT_VERSIONS.get("opencode"))
 
     # Enforce key order: $schema first, then shell (Windows only), then the rest
     existing.pop("$schema", None)
@@ -439,6 +551,40 @@ class LauncherWindow:
         self._set_icon()
         self._build_ui()
         self._center_window(540, max(self._get_window_height(), self._required_height()))
+
+    def _backend(self) -> str:
+        """The selected backend: "ollama" or "strata" (config.backend when the selector is absent)."""
+        var = getattr(self, "backend_var", None)
+        if var is not None:
+            try:
+                return "strata" if str(var.get()).strip().lower() == "strata" else "ollama"
+            except Exception:
+                pass
+        return get_config().backend
+
+    def _backend_label(self) -> str:
+        return BACKEND_LABELS.get(self._backend(), "Ollama")
+
+    def _backend_port(self) -> int:
+        return BACKEND_DEFAULT_PORTS.get(self._backend(), _DEFAULT_OLLAMA_PORT)
+
+    def _on_backend_change(self, event=None) -> None:
+        """Switch Ollama <-> Strata: relabel step 1 and ask for a new check.
+
+        A host typed without a port follows the backend's default port (11434 / 8081);
+        an explicit host:port is kept as typed.
+        """
+        label = self._backend_label()
+        self._step1_title_var.set(f"── Step 1: Check {label} ──")
+        self._host_label_var.set(f"{label} Host:")
+        self._launch_ollama_btn.config(text=f"Check {label}", state="normal")
+        self._model_cb["values"] = []
+        self.model_var.set("")
+        self._strata_contexts = {}
+        self._set_step2_enabled(False)
+        self._refresh_api_key_row()
+        self._refresh_client_list()
+        self.status_var.set(f"{label} selected — click Check {label}.")
 
     def _set_icon(self) -> None:
         icon_path = Path(__file__).parent.parent / "res" / "PromptInterceptor_Icon.png"
@@ -528,7 +674,7 @@ class LauncherWindow:
 
         # ── Header ──
         ttk.Label(self.root, text="PromptInterceptor", style="Header.TLabel").pack(pady=(20, 2))
-        ttk.Label(self.root, text="Ollama Traffic Interceptor for AI Clients",
+        ttk.Label(self.root, text="Inference Engine Traffic Interceptor for AI Clients",
                   font=("Segoe UI", 9)).pack(pady=(0, 2))
         ttk.Label(self.root, text=f"v{__version__}", style="Section.TLabel").pack(pady=(0, 6))
 
@@ -539,23 +685,48 @@ class LauncherWindow:
         self.proxy_port_var = tk.StringVar(value=str(config.proxy_port))
         ttk.Entry(row_port, textvariable=self.proxy_port_var, width=8).pack(side="left")
 
-        # ── Step 1: Check Ollama ──
-        ttk.Label(self.root, text="── Step 1: Check Ollama ──", style="Section.TLabel").pack(pady=(6, 0))
+        backend = config.backend if config.backend in BACKEND_LABELS else "ollama"
+        label = BACKEND_LABELS[backend]
 
-        # Ollama Host row. Keeps a non-standard port visible so it survives a
-        # repaint instead of silently reverting to 11434 on the next check.
-        initial_host = _format_ollama_host(config.target)
+        # ── Step 1: Check the inference engine (Ollama or Strata) ──
+        self._step1_title_var = tk.StringVar(value=f"── Step 1: Check {label} ──")
+        ttk.Label(self.root, textvariable=self._step1_title_var, style="Section.TLabel").pack(pady=(6, 0))
+
+        # Engine row: what runs at the host (Strata: OpenAI-compatible, context fixed at its start).
+        row_backend = ttk.Frame(self.root)
+        row_backend.pack(fill="x", **pad)
+        ttk.Label(row_backend, text="Engine:", width=14, anchor="w").pack(side="left")
+        self.backend_var = tk.StringVar(value=label)
+        self._backend_cb = ttk.Combobox(row_backend, textvariable=self.backend_var,
+                                         values=[BACKEND_LABELS["ollama"], BACKEND_LABELS["strata"]],
+                                         state="readonly", width=22)
+        self._backend_cb.pack(side="left")
+        self._backend_cb.bind("<<ComboboxSelected>>", self._on_backend_change)
+
+        # Host row. Keeps a non-standard port visible so it survives a
+        # repaint instead of silently reverting to the default on the next check.
+        initial_host = _format_ollama_host(config.target, BACKEND_DEFAULT_PORTS[backend])
         row_host = ttk.Frame(self.root)
         row_host.pack(fill="x", **pad)
-        ttk.Label(row_host, text="Ollama Host:", width=14, anchor="w").pack(side="left")
+        self._host_label_var = tk.StringVar(value=f"{label} Host:")
+        ttk.Label(row_host, textvariable=self._host_label_var, width=14, anchor="w").pack(side="left")
         self.ollama_host_var = tk.StringVar(value=initial_host)
         self._host_entry = ttk.Entry(row_host, textvariable=self.ollama_host_var, width=22)
         self._host_entry.pack(side="left")
 
+        # API Key row (Strata only: Ollama has no API key). Packed by _refresh_api_key_row.
+        self._row_api_key = ttk.Frame(self.root)
+        ttk.Label(self._row_api_key, text="API Key:", width=14, anchor="w").pack(side="left")
+        self.api_key_var = tk.StringVar(value=config.strata_api_key)
+        self._api_key_entry = ttk.Entry(self._row_api_key, textvariable=self.api_key_var, width=22, show="*")
+        self._api_key_entry.pack(side="left")
+        ttk.Label(self._row_api_key, text=" optional", style="Section.TLabel").pack(side="left")
+
         row1c = ttk.Frame(self.root)
         row1c.pack(fill="x", padx=20, pady=(2, 10))
+        self._row_check = row1c
         ttk.Label(row1c, text="", width=14).pack(side="left")
-        self._launch_ollama_btn = ttk.Button(row1c, text="Check Ollama",
+        self._launch_ollama_btn = ttk.Button(row1c, text=f"Check {label}",
                                               style="Action.TButton",
                                               command=self._on_launch_ollama, width=18)
         self._launch_ollama_btn.pack(side="left")
@@ -689,28 +860,56 @@ class LauncherWindow:
         ttk.Button(self._exit_block, text="Exit", style="Exit.TButton",
                    command=self.root.destroy).pack()
 
-        # Show correct conditional rows for initial client selection
-        self._refresh_client_rows()
+        # Show the API Key row and the clients for the saved engine, and the rows for the initial selection
+        self._refresh_api_key_row()
+        self._refresh_client_list()
 
     # ── Step 1: Ollama ──
 
     def _on_launch_ollama(self) -> None:
         self._launch_ollama_btn.config(state="disabled")
-        self.status_var.set("Checking Ollama...")
+        self.status_var.set(f"Checking {self._backend_label()}...")
         threading.Thread(target=self._check_or_launch_ollama, daemon=True).start()
 
     def _check_or_launch_ollama(self) -> None:
         # The field accepts "host" or "host:port"; the port is no longer
         # inherited from config.target, so a remote Ollama on a non-standard
         # port can be reached from the UI alone.
-        target, host = _parse_ollama_host(self.ollama_host_var.get())
-        port = urllib.parse.urlsplit(target).port or _DEFAULT_OLLAMA_PORT
+        strata = self._backend() == "strata"
+        default_port = self._backend_port()
+        target, host = _parse_ollama_host(self.ollama_host_var.get(), default_port)
+        port = urllib.parse.urlsplit(target).port or default_port
         is_local = host in _LOCALHOST_HOSTS
+        label = self._backend_label()
 
-        models = _fetch_ollama_models(target)
+        proxy_port_var = getattr(self, "proxy_port_var", None)
+        proxy_port = str(proxy_port_var.get()).strip() if proxy_port_var is not None else str(get_config().proxy_port)
+        if strata and is_local and str(port) == proxy_port:
+            # Strata's own default port is 8080, the proxy's: both cannot listen there.
+            self.root.after(0, lambda: self._launch_ollama_btn.config(state="normal"))
+            self.root.after(0, lambda: self.status_var.set(
+                f"Strata and the proxy cannot share port {port}. Start Strata with --port 8081."
+            ))
+            return
+
+        if strata:
+            contexts = _fetch_strata_models(target, self._api_key())
+            if contexts is None:
+                self._strata_contexts = {}
+                self.root.after(0, lambda: self._launch_ollama_btn.config(state="normal"))
+                self.root.after(0, lambda: self.status_var.set(
+                    "Strata needs an API key (or the key is wrong) — fill API Key and click Check again."
+                ))
+                return
+            self._strata_contexts = contexts
+            models = list(contexts)
+        else:
+            models = _fetch_ollama_models(target)
         if models:
             self._active_target = target
-            self.root.after(0, lambda: self.status_var.set("Ollama running."))
+            running = (f"{label} running. OpenCode's ollama provider lists its model too." if strata
+                       else f"{label} running.")
+            self.root.after(0, lambda: self.status_var.set(running))
             self.root.after(0, self._on_models_ready, models)
             return
 
@@ -719,12 +918,14 @@ class LauncherWindow:
             return
 
         self.root.after(0, lambda: self._launch_ollama_btn.config(state="normal"))
+        hint = ("Start it (run-<model>.bat, or START-HERE.bat --port 8081)" if strata
+                else "Start it (ollama serve)")
         self.root.after(0, lambda: self.status_var.set(
-            "Ollama not running. Start it (ollama serve) and click Check again."
+            f"{label} not running. {hint} and click Check again."
         ))
 
     def _ask_on_remote_fail(self, host: str, port: int) -> None:
-        """Show a dialog when a remote Ollama host is unreachable."""
+        """Show a dialog when a remote server host is unreachable."""
         dialog = tk.Toplevel(self.root)
         dialog.title("Connection failed")
         dialog.configure(bg="#1a1a2e")
@@ -733,7 +934,7 @@ class LauncherWindow:
 
         ttk.Label(
             dialog,
-            text=f"Cannot reach Ollama at {host}:{port}",
+            text=f"Cannot reach {self._backend_label()} at {host}:{port}",
             font=("Segoe UI", 10, "bold"),
             background="#1a1a2e", foreground="#f48771",
         ).pack(padx=24, pady=(20, 6))
@@ -784,9 +985,12 @@ class LauncherWindow:
             config = get_config()
             initial = config.default_model if config.default_model in models else models[0]
             self.model_var.set(initial)
-            self.status_var.set(f"Ollama ready — {len(models)} model(s) available.")
+            self.status_var.set(f"{self._backend_label()} ready — {len(models)} model(s) available.")
         else:
-            self.status_var.set("Ollama found (no models — pull one with 'ollama pull <model>').")
+            if self._backend() == "strata":
+                self.status_var.set("Strata answered but serves no model — check its window.")
+            else:
+                self.status_var.set("Ollama found (no models — pull one with 'ollama pull <model>').")
         self._set_step2_enabled(True)
 
     # ── Step 2: Client ──
@@ -832,7 +1036,9 @@ class LauncherWindow:
             self._row_launch.pack(fill="x", padx=20, pady=(2, 10))
             self._launch_client_btn.config(text="Launch Proxy", state=field_state)
         elif is_python:
-            self._row_ctx.pack(fill="x", padx=20, pady=2)
+            # Strata's context is fixed when the model starts: there is no num_ctx to choose.
+            if self._backend() != "strata":
+                self._row_ctx.pack(fill="x", padx=20, pady=2)
             self._row_apppath.pack(fill="x", padx=20, pady=2)
             self._row_command.pack(fill="x", padx=20, pady=2)
             self._row_venv.pack(fill="x", padx=20, pady=2)
@@ -846,7 +1052,7 @@ class LauncherWindow:
             self._env_var_entry.config(state=field_state)
             self._launch_client_btn.config(text="Launch Client", state=field_state)
         else:
-            if not self._client_picks_model(cmd_name):
+            if not self._client_picks_model(cmd_name, self._backend() == "strata"):
                 self._row_model.pack(fill="x", padx=20, pady=2)
             self._row_workdir.pack(fill="x", padx=20, pady=2)
             self._row_launch.pack(fill="x", padx=20, pady=(2, 10))
@@ -858,10 +1064,57 @@ class LauncherWindow:
         self._apply_window_height()
 
     @staticmethod
-    def _client_picks_model(cmd_name: str) -> bool:
-        """True if the client discovers Ollama's models itself (OpenCode 2.0+)."""
+    def _client_picks_model(cmd_name: str, strata: bool = False) -> bool:
+        """True if the client discovers Ollama's models itself (OpenCode 2.0+).
+
+        Never with Strata: OpenCode only lists Ollama's models, so the Strata model is pinned
+        in opencode.json (with its context limits).
+        """
+        if strata:
+            return False
         # Only the native CLI: the detected version says nothing about a WSL install.
         return cmd_name == "opencode" and _opencode_auto_models(_CLIENT_VERSIONS.get("opencode"))
+
+    def _api_key(self) -> str:
+        """The Strata API key typed in the launcher ("" with Ollama, which has no key)."""
+        if self._backend() != "strata":
+            return ""
+        var = getattr(self, "api_key_var", None)
+        try:
+            return str(var.get()).strip() if var is not None else ""
+        except Exception:
+            return ""
+
+    def _refresh_api_key_row(self) -> None:
+        """Show the API Key row only when the engine is Strata."""
+        row = getattr(self, "_row_api_key", None)
+        if row is None:
+            return
+        try:
+            if self._backend() == "strata":
+                row.pack(fill="x", padx=20, pady=4, before=self._row_check)
+            else:
+                row.pack_forget()
+        except (TypeError, AttributeError):
+            pass
+
+    def _visible_clients(self) -> list:
+        """The AI clients offered for the selected engine: Python App speaks Ollama's native API only."""
+        if self._backend() == "strata":
+            return [(n, c) for n, c in self._clients if c != "__python_app__"]
+        return list(self._clients)
+
+    def _refresh_client_list(self) -> None:
+        """Rebuild the AI Client list for the selected engine; fall back to the first client if the choice is gone."""
+        visible = self._visible_clients()
+        names = [n for n, _ in visible]
+        try:
+            self._client_cb["values"] = names
+        except (TypeError, AttributeError):
+            pass
+        if names and self.client_var.get() not in names:
+            self.client_var.set(names[0])
+        self._refresh_client_rows()
 
     def _on_client_change(self, event=None) -> None:
         self._refresh_client_rows()
@@ -887,7 +1140,13 @@ class LauncherWindow:
         cmd_name = next((c for n, c in self._clients if n == name), "")
         work_dir = self.work_dir_var.get().strip() or None
         # Hidden model row (OpenCode 2.0+): let the client choose among Ollama's models.
-        model = "" if self._client_picks_model(cmd_name) else self.model_var.get().strip()
+        strata = config.backend == "strata"
+        if strata and cmd_name == "__python_app__":
+            self.status_var.set("Python App needs Ollama: it speaks Ollama's native API, which Strata does not serve.")
+            return
+        model = "" if self._client_picks_model(cmd_name, strata) else self.model_var.get().strip()
+        provider = "strata" if strata else "ollama"
+        context = (getattr(self, "_strata_contexts", None) or {}).get(model, 0) if strata else 0
         proxy_url = f"http://localhost:{config.proxy_port}"
         env = os.environ.copy()
 
@@ -916,8 +1175,10 @@ class LauncherWindow:
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
                 )
             elif cmd_name == "opencode":
-                _write_opencode_config(model, proxy_url, work_dir=work_dir or "")
-                shell_cmd = f"opencode --model ollama/{model}" if model else "opencode"
+                _write_opencode_config(model, proxy_url, work_dir=work_dir or "",
+                                       backend=config.backend, context=context,
+                                       api_key=config.strata_api_key if strata else "")
+                shell_cmd = f"opencode --model {provider}/{model}" if model else "opencode"
                 subprocess.Popen(
                     ["cmd", "/c", "start", "cmd", "/k", shell_cmd],
                     cwd=work_dir,
@@ -927,12 +1188,13 @@ class LauncherWindow:
             elif cmd_name == "__opencode_wsl__":
                 wsl_host_ip = _get_wsl_host_ip()
                 wsl_proxy_url = f"http://{wsl_host_ip}:{config.proxy_port}"
-                _write_opencode_config_wsl(model, wsl_proxy_url)
+                _write_opencode_config_wsl(model, wsl_proxy_url, config.backend, context,
+                                           config.strata_api_key if strata else "")
                 # Verify WSL can reach the proxy before opening the terminal.
                 if not _wsl_can_reach_proxy(wsl_host_ip, config.proxy_port):
                     _warn_wsl_firewall(wsl_host_ip, config.proxy_port)
                     return
-                opencode_cmd = f"opencode --model ollama/{model}" if model else "opencode"
+                opencode_cmd = f"opencode --model {provider}/{model}" if model else "opencode"
                 # Use "start wsl" so the system default terminal (WT/conhost) opens a WSL window.
                 # bash -ic loads .bashrc so user-installed tools (npm/cargo/etc.) are in PATH.
                 # wsl --cd accepts Windows paths directly.
@@ -1024,7 +1286,7 @@ class LauncherWindow:
         Write the current UI selections to config.json.
 
         Must run before the proxy starts: the proxy re-reads config.json on every
-        request, so a target validated by "Check Ollama" that is never persisted
+        request, so a target validated by "Check Ollama/Strata" that is never persisted
         leaves it forwarding to the stale value (usually localhost).
 
         Returns the saved Config, or None if the form is invalid (the reason is
@@ -1041,7 +1303,10 @@ class LauncherWindow:
         # whatever context Ollama is configured with by default.
         name = self.client_var.get()
         cmd_name = next((c for n, c in self._clients if n == name), "")
-        config.inject_context_size = cmd_name == "__python_app__"
+        config.backend = self._backend()
+        if config.backend == "strata":
+            config.strata_api_key = self._api_key()
+        config.inject_context_size = cmd_name == "__python_app__" and config.backend != "strata"
         model = self.model_var.get().strip()
         if model:
             config.default_model = model

@@ -9,7 +9,7 @@ import httpx
 from fastapi.responses import JSONResponse
 
 from ._version import __version__
-from .config import get_config
+from .config import get_config, is_strata, strata_auth_headers
 from .logger import TrafficLogger
 from .rules_engine import RuleEngine
 
@@ -31,12 +31,13 @@ async def check_proxy_health() -> JSONResponse:
 
 
 async def check_target_health() -> JSONResponse:
-    """Check target Ollama server health (lightweight liveness via GET /)."""
+    """Check the target's health: Ollama via GET /, Strata via GET /health."""
     config = get_config()
+    probe = "/health" if is_strata(config) else "/"
 
     try:
         async with httpx.AsyncClient(timeout=config.health_timeout) as client:
-            response = await client.get(config.target + "/")
+            response = await client.get(config.target + probe)
             if response.status_code == 200:
                 return JSONResponse(
                     status_code=200,
@@ -64,15 +65,21 @@ async def check_target_health() -> JSONResponse:
 
 
 async def get_models() -> JSONResponse:
-    """Get list of available models from Ollama (on-demand, calls /api/tags)."""
+    """Get the target's models (on-demand): Ollama's /api/tags, or Strata's /v1/models as [{name, ...}]."""
     config = get_config()
+    strata = is_strata(config)
 
     try:
         async with httpx.AsyncClient(timeout=config.health_timeout) as client:
-            response = await client.get(config.target + "/api/tags")
+            response = await client.get(config.target + ("/v1/models" if strata else "/api/tags"),
+                                        headers=strata_auth_headers(config))
             if response.status_code == 200:
                 try:
-                    models = response.json().get("models", [])
+                    if strata:
+                        models = [{**m, "name": m.get("id", "")} for m in response.json().get("data", [])
+                                  if isinstance(m, dict)]
+                    else:
+                        models = response.json().get("models", [])
                 except Exception:
                     models = []
                 return JSONResponse(
@@ -129,6 +136,7 @@ async def get_status() -> JSONResponse:
                 "proxy": {
                     "port": config.proxy_port,
                     "target": config.target,
+                    "backend": config.backend,
                     "mode": config.mode,
                 },
                 "target": target_data,

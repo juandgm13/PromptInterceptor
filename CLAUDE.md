@@ -9,14 +9,14 @@ AI Client (Claude Code / Open Code)
     ↓ (proxy_port: 8080)
 PromptInterceptor [FastAPI]
     ↓ (redirects/forwards)
-Ollama (target: 11434)
+Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 ```
 
 ## Core Modules
 
 ### `prompt_interceptor/launcher.py`
 - tkinter desktop launcher
-- Server/client/context-size selection (model selector hidden for OpenCode 2.0+, which lists Ollama's models itself)
+- Engine (Ollama / Strata) / client / context-size selection (model selector hidden for OpenCode 2.0+ with Ollama, which lists its models itself; Python App hidden with Strata)
 - Starts Ollama with OLLAMA_NUM_CTX env var
 - Launches AI client terminal
 - Starts proxy + opens dashboard in browser
@@ -47,7 +47,7 @@ Ollama (target: 11434)
 - Configuration management
 - Loads config.json
 - Provides config getter/setter
-- Fields include: proxy_port, target, mode, context_size, inject_context_size, rules, dashboard_*
+- Fields include: proxy_port, target, backend (`ollama` | `strata`), strata_api_key, mode, context_size, inject_context_size, rules, dashboard_*
 
 ### `prompt_interceptor/health.py`
 - Health check endpoints
@@ -99,13 +99,15 @@ python prompt_interceptor/main.py   # or: python -m prompt_interceptor.main
 Edit `prompt_interceptor/config.json`:
 - `proxy_port`: Port for proxy server (default: 8080)
 - `target`: Ollama target URL (default: http://localhost:11434)
+- `backend`: `"ollama"` (default) or `"strata"` (Strata on `http://127.0.0.1:8081`: no num_ctx injection, context read from `/v1/models`, OpenCode gets a `strata` provider; see `docs/strata.md`)
+- `strata_api_key`: Key of a Strata server started with `--api-key` (launcher "API Key" field, shown only with Strata); used for the launcher check, `opencode.json`, the proxy's own lookups, and added to requests from this PC (loopback) that carry no key (never logged; remote clients must send their own)
 - `mode`: `"passthrough"` or `"intercept"`
 - `context_size`: Context window injected as `options.num_ctx` into requests (overrides the client value; 0 = off)
 - `inject_context_size`: Enables the `context_size` override; the launcher sets it only for Python App (Only Proxy / Open Code / headless keep Ollama's default)
 - `rules`: List of matching/replacement modifiers
 - `dashboard_enabled`: Enable web dashboard
 - `dashboard_port`: Dashboard port (default: 9090)
-- `dashboard_hidden_paths`: Paths hidden from Live Prompts unless "Show model discovery" is ticked (default: `/api/tags`, `/api/show`)
+- `dashboard_hidden_paths`: Paths hidden from Live Prompts unless "Show model discovery" is ticked (default: `/api/tags`, `/api/show`, `/api/version`)
 
 ## API Endpoints
 
@@ -116,6 +118,7 @@ Edit `prompt_interceptor/config.json`:
 - `/api/generate/stream` - Stream generate
 - `/v1/messages` - Anthropic-compatible messages
 - `/v1/chat/completions` - OpenAI-compatible chat completions
+- `/api/tags`, `/api/show`, `/api/version` - Ollama model discovery (OpenCode 2.x); forwarded with Ollama, answered from Strata's `/v1/models` with Strata
 - `/health` - Health check
 - `/status` - Get status
 - `/dashboard` - Redirect to dashboard
@@ -124,7 +127,7 @@ Edit `prompt_interceptor/config.json`:
 - `/` - Web UI
 - `/api/status` - Full status JSON
 - `/api/health` - Proxy health
-- `/api/target-health` - Ollama target health
+- `/api/target-health` - Target health (Ollama `GET /`, Strata `GET /health`)
 - `/api/mode` - Change proxy mode (POST)
 - `/api/rules` - List/create modifiers
 - `/api/rules/{index}` - Delete modifier (DELETE)
@@ -153,3 +156,6 @@ Edit `prompt_interceptor/config.json`:
 - `docs/api.md` - Full API reference with examples
 - `docs/configuration.md` - All configuration fields
 - `docs/rules.md` - Modifier/rule creation guide
+- `docs/strata.md` - Using Strata (from source, Windows, also offline) as the backend
+- `tools/strata/strata-check.bat` - Windows check: requirements, suggested Strata model for the detected RAM/GPU, START-HERE.bat command
+- `tools/strata/strata-launcher.bat` - Starts an installed Strata model again (local or LAN with `--host 0.0.0.0`), creating the firewall rule

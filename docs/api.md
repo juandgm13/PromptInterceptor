@@ -2,21 +2,34 @@
 
 ## Proxy API (port 8080)
 
-These endpoints replicate the Ollama API. Point your AI client to `http://localhost:8080` instead of `http://localhost:11434`.
+These endpoints replicate the Ollama API and the OpenAI / Anthropic-compatible APIs. Point your AI client to `http://localhost:8080` instead of the server (`http://localhost:11434` for Ollama, `http://127.0.0.1:8081` for [Strata](strata.md)). Requests are forwarded to `config.target`, whichever `config.backend` is.
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Proxy health check |
 | `GET` | `/status` | Full system status (proxy + target + rules) |
 | `GET` | `/dashboard` | Redirect to dashboard UI |
-| `GET` | `/api/models` | List available models from Ollama |
+| `GET` | `/api/models` | List available models from the target (Ollama `/api/tags`; Strata `/v1/models`, each entry with `name` set to its `id`) |
 | `POST` | `/api/chat` | Chat completion (non-streaming) — rules applied in intercept mode |
 | `POST` | `/api/generate` | Text generation (non-streaming) — rules applied in intercept mode |
 | `POST` | `/api/chat/stream` | Chat completion with streaming — rules applied in intercept mode |
 | `POST` | `/api/generate/stream` | Text generation with streaming — rules applied in intercept mode |
-| `POST` | `/v1/messages` | Anthropic-compatible messages endpoint — forwarded to Ollama |
-| `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions — forwarded to Ollama |
-| `ANY` | `/{path}` | Pass-through: any other path (e.g. `/api/tags`, `/api/ps`) is forwarded to Ollama as-is and logged to disk |
+| `POST` | `/v1/messages` | Anthropic-compatible messages endpoint — forwarded to the target |
+| `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions — forwarded to the target. With Ollama, `options.num_ctx` may be injected (`inject_context_size`); with Strata never |
+| `ANY` | `/{path}` | Pass-through: any other path (e.g. `/api/tags`, `/api/ps`, Strata's `/v1/models`) is forwarded to the target as-is and logged to disk |
+
+### Model discovery with Strata
+
+OpenCode 2.x lists an Ollama provider's models through `/api/tags` and `/api/show`. With Ollama these calls are forwarded as-is.
+With `backend: "strata"` (Strata has no Ollama endpoints) the proxy answers them from Strata's `GET /v1/models`:
+
+| Method | Path | Answer with Strata |
+|--------|------|--------------------|
+| `GET` | `/api/tags` | `{"models": [{"name": id, "model": id, "modified_at", "size": 0, "digest": "", "details": {"family": "strata", ...}}]}`, text models only |
+| `POST` | `/api/show` | Body `{"model": id}` (or `"name"`; a trailing `:latest` and Strata aliases are accepted). `{"model_info": {"general.architecture": "strata", "strata.context_length": N}, "capabilities": ["completion", "tools", "vision"?], ...}`; unknown id → 404 |
+| `GET` | `/api/version` | `{"version": "0.0.0-strata"}` |
+
+The client's `Authorization` header is used for the `/v1/models` call, or `strata_api_key` when the client sends none. Strata unreachable → 502; a refused key → Strata's 401.
 
 ### Example: Chat Request
 
@@ -60,8 +73,10 @@ The dashboard web UI uses these endpoints internally. You can also call them dir
 |--------|------|-------------|
 | `GET` | `/api/status` | Full status JSON |
 | `GET` | `/api/health` | Proxy health |
-| `GET` | `/api/target-health` | Ollama target health |
+| `GET` | `/api/target-health` | Target health (Ollama: `GET /`; Strata: `GET /health`) |
 | `GET` | `/api/stats` | Alias for `/api/status` |
+
+`/api/status` includes `proxy.backend` (`"ollama"` or `"strata"`) next to `proxy.target` and `proxy.mode`; the dashboard uses it for its subtitle.
 
 ### Mode
 
@@ -104,7 +119,7 @@ Content-Type: application/json
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
+| `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`, `/api/version`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
 | `GET` | `/api/logs/{request_id}` | One full log entry, images included |
 | `GET` | `/api/logs/{request_id}/images` | Images sent in that request, ready for `<img src>` |
 | `DELETE` | `/api/logs/{request_id}` | Delete one log entry |

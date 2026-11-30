@@ -1203,7 +1203,7 @@ async def test_api_logs_hides_model_discovery_by_default(client):
     ids = {e["request_id"] for e in data["logs"]}
     assert chat in ids
     assert tags not in ids and show not in ids
-    assert data["hidden_paths"] == ["/api/tags", "/api/show"]
+    assert data["hidden_paths"] == ["/api/tags", "/api/show", "/api/version"]
 
     data = (await client.get("/api/logs?limit=100&include_discovery=true")).json()
     ids = {e["request_id"] for e in data["logs"]}

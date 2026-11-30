@@ -12,6 +12,7 @@ Configuration is stored in `prompt_interceptor/config.json`. All fields are opti
   "proxy_host": "0.0.0.0",
   "target": "http://localhost:11434",
   "target_port": 11434,
+  "backend": "ollama",
   "mode": "passthrough",
   "timeout": 300,
   "log_dir": "logs",
@@ -47,6 +48,8 @@ Configuration is stored in `prompt_interceptor/config.json`. All fields are opti
 | `proxy_host` | string | `"0.0.0.0"` | Host to bind the proxy |
 | `target` | string | `"http://localhost:11434"` | Ollama server URL |
 | `target_port` | int | `11434` | Ollama port (informational) |
+| `backend` | string | `"ollama"` | What runs at `target`: `"ollama"` or `"strata"` ([Strata](strata.md), OpenAI/Anthropic-compatible, usually `http://127.0.0.1:8081`). With `"strata"` no `num_ctx` is injected (Strata fixes the context when the model starts), the context size comes from `GET /v1/models`, the target health check uses `/health`, and the launcher writes a `strata` provider into `opencode.json`. Unknown values fall back to `"ollama"`. |
+| `strata_api_key` | string | `""` | API key of a Strata server started with `--api-key` (`strata-launcher.bat -ApiKey`). Only used when `backend` is `"strata"`: by the launcher's Check, written into `opencode.json` (`apiKey` in the provider's `settings` for OpenCode 2.x, `options` for 1.x), and by the proxy's own `/v1/models` lookups. A request from this PC (loopback) without a key of its own gets it added on its way to Strata (never logged); a client on another PC must send its own key, and a client's own `Authorization` header is always forwarded unchanged. The launcher sets it from its **API Key** field (shown only with Strata). |
 | `timeout` | int | `300` | Read timeout in seconds for requests forwarded to Ollama (`0` = no limit; connecting always times out after 10 s). On expiry the client gets `408 Request timeout` and the dashboard log entry is closed with that status |
 | `health_timeout` | float | `5.0` | Timeout for health-check requests to Ollama |
 
@@ -67,7 +70,7 @@ Configuration is stored in `prompt_interceptor/config.json`. All fields are opti
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `context_size` | int | `32768` | Context window injected as `options.num_ctx` into every `/api/chat`, `/api/generate` and `/v1/chat/completions` request when `inject_context_size` is `true`. **It overrides the `num_ctx` sent by the client.** Set to `0` to leave requests untouched. |
+| `context_size` | int | `32768` | Context window injected as `options.num_ctx` into every `/api/chat`, `/api/generate` and `/v1/chat/completions` request when `inject_context_size` is `true`. **It overrides the `num_ctx` sent by the client.** Set to `0` to leave requests untouched. Ignored when `backend` is `"strata"`. |
 | `inject_context_size` | bool | `false` | Enables the `context_size` override. The launcher sets it to `true` only when launching **Python App (Ollama)**; with **Only Proxy**, **Open Code** or the headless proxy it is `false`, so requests use the context Ollama is configured with. |
 
 Available options: `4096`, `8192`, `16384`, `32768`, `65536`, `131072`, `262144` (4k–256k).
@@ -104,7 +107,7 @@ the model (`llama-server process has terminated … CUDA error`). For vision mod
 |-------|------|---------|-------------|
 | `dashboard_enabled` | bool | `true` | Enable the web dashboard |
 | `dashboard_port` | int | `9090` | Dashboard port |
-| `dashboard_hidden_paths` | list[str] | `["/api/tags", "/api/show"]` | Paths hidden from the dashboard's Live Prompts table unless "Show model discovery" is ticked (OpenCode 2.0+ polls them constantly). They are still proxied and logged |
+| `dashboard_hidden_paths` | list[str] | `["/api/tags", "/api/show", "/api/version"]` | Paths hidden from the dashboard's Live Prompts table unless "Show model discovery" is ticked (OpenCode 2.0+ polls them constantly). They are still proxied and logged |
 
 ### Models
 

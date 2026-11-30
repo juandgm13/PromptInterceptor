@@ -5,17 +5,19 @@ Handles HTTP proxying, async request forwarding, and response handling.
 """
 
 import asyncio
+import ipaddress
 import json
-from typing import Optional, Dict, Any, AsyncIterator
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, AsyncIterator, List
 
 import httpx
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .bash_wrapper import patch_anthropic_body, patch_openai_body, is_windows_bash_mode
-from .config import get_config, effective_context_size
+from .config import get_config, effective_context_size, is_strata, backend_label, strata_auth_headers
 from .interceptor import interceptor
-from .logger import TrafficLogger, _get_ollama_ps_info
+from .logger import TrafficLogger, _get_ollama_ps_info, _get_strata_model_info
 from .response_normalizer import (
     normalize_ollama_chat,
     normalize_openai_chat,
@@ -46,9 +48,49 @@ def _forward_headers(headers: Dict[str, str]) -> Dict[str, str]:
     return {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
 
 
+def _is_local_client(request: Request) -> bool:
+    """True when the request comes from this PC (a loopback address: 127.x, ::1, ::ffff:127.x)."""
+    host = getattr(getattr(request, "client", None), "host", None)
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return bool(addr.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _strata_key_for(request: Request) -> Dict[str, str]:
+    """Strata's API key for a request from this PC that carries no key of its own ({} otherwise).
+
+    OpenCode's Ollama provider sends no key, so a key-protected Strata would refuse it. Clients on
+    other PCs that reach the proxy port must still send the key themselves.
+    """
+    config = get_config()
+    if request.headers.get("authorization") or request.headers.get("x-api-key"):
+        return {}
+    if not _is_local_client(request):
+        return {}
+    return strata_auth_headers(config)
+
+
+def _upstream_headers(request: Request) -> Dict[str, str]:
+    """Headers forwarded to the target: the client's (hop-by-hop removed), plus Strata's key for a local client without one.
+
+    Only the outbound request gets the key; the logged request keeps the client's own headers.
+    """
+    headers = _forward_headers(dict(request.headers))
+    headers.update(_strata_key_for(request))
+    return headers
+
+
 def _cannot_connect_msg() -> str:
     """502 text naming the target, so a misconfigured host is obvious from the error."""
-    return f"Cannot connect to Ollama at {get_config().target}"
+    config = get_config()
+    return f"Cannot connect to {backend_label(config)} at {config.target}"
 
 
 def _httpx_timeout(timeout: float) -> httpx.Timeout:
@@ -358,6 +400,8 @@ async def _explain_ollama_error(
     """
     if status_code < 400:
         return None
+    if is_strata(get_config()):   # the hint below is about Ollama's num_ctx truncation
+        return None
     original = _ollama_error_text(error_json)
     if _NO_USER_QUERY_MARKER not in original:
         return None
@@ -432,6 +476,132 @@ async def _handle_error_stream(
     return JSONResponse(status_code=status_code, content=error_json)
 
 
+# Ollama's model-discovery endpoints (/api/tags, /api/show, /api/version) are answered by the proxy
+# when the target is Strata, which has only /v1/models. OpenCode 2.x lists an Ollama provider's models through them.
+
+
+def _strata_details() -> Dict[str, Any]:
+    return {"format": "strata", "family": "strata", "families": ["strata"],
+            "parameter_size": "", "quantization_level": ""}
+
+
+def _strata_text_models(data: Any) -> List[Dict[str, Any]]:
+    """Text models of a Strata /v1/models answer (the image-generation entry is left out)."""
+    out = []
+    for m in (data or {}).get("data") or []:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        outputs = (m.get("architecture") or {}).get("output_modalities") or ["text"]
+        if "text" in outputs:
+            out.append(m)
+    return out
+
+
+def _strata_context(m: Dict[str, Any]) -> int:
+    for value in (m.get("context_length"), (m.get("limit") or {}).get("context"), m.get("max_model_len")):
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+    return 0
+
+
+def _ollama_tags_from_strata(models: List[Dict[str, Any]]) -> Dict[str, Any]:
+    tags = []
+    for m in models:
+        created = m.get("created")
+        modified = (datetime.fromtimestamp(created, tz=timezone.utc).isoformat()
+                    if isinstance(created, (int, float)) and created > 0 else datetime.now(timezone.utc).isoformat())
+        tags.append({"name": m["id"], "model": m["id"], "modified_at": modified, "size": 0, "digest": "",
+                     "details": _strata_details()})
+    return {"models": tags}
+
+
+def _ollama_show_from_strata(m: Dict[str, Any]) -> Dict[str, Any]:
+    capabilities = ["completion", "tools"]
+    if "image" in ((m.get("architecture") or {}).get("input_modalities") or []):
+        capabilities.append("vision")
+    model_info: Dict[str, Any] = {"general.architecture": "strata"}
+    ctx = _strata_context(m)
+    if ctx:
+        model_info["strata.context_length"] = ctx
+    return {"modelfile": "", "parameters": "", "template": "", "details": _strata_details(),
+            "model_info": model_info, "capabilities": capabilities}
+
+
+async def handle_strata_ollama_discovery(request: Request, logger: Optional[TrafficLogger] = None) -> Response:
+    """Answer Ollama's /api/tags, /api/show and /api/version from Strata's GET /v1/models.
+
+    Strata has no Ollama endpoints, so OpenCode's Ollama provider would list no model. The client's own
+    Authorization header is used when it sends one, otherwise the configured Strata API key.
+    """
+    config = get_config()
+    path = str(request.url.path)
+    body = await request.body()
+    try:
+        body_json = json.loads(body) if body else {}
+    except (json.JSONDecodeError, ValueError):
+        body_json = {}
+    if not isinstance(body_json, dict):
+        body_json = {}
+    request_id = logger.log_request(request.method, path, dict(request.headers), body_json) if logger else None
+    if logger:
+        logger.start_timer(request_id)
+
+    def _reply(status: int, content: Dict[str, Any]) -> Response:
+        if logger:
+            logger.log_response(request_id, status, {}, content)
+        if path == "/api/tags" and status == 200:
+            detail = f"{len(content.get('models') or [])} model(s)"
+        elif path == "/api/show" and status == 200:
+            detail = str(body_json.get("model") or body_json.get("name") or "")
+        else:
+            detail = str(content.get("error") or content.get("version") or "")
+        print(f"[PromptInterceptor] STRATA {request.method} {path} -> {status} ({detail})")
+        return JSONResponse(status_code=status, content=content)
+
+    if path == "/api/version":
+        return _reply(200, {"version": "0.0.0-strata"})
+
+    # The client's own key, or Strata's key for a local client without one (same rule as chat requests).
+    headers = {k: v for k, v in request.headers.items() if k.lower() in ("authorization", "x-api-key")}
+    headers.update(_strata_key_for(request))
+    try:
+        async with httpx.AsyncClient(timeout=_httpx_timeout(config.health_timeout or 5)) as client:
+            resp = await client.get(config.target + "/v1/models", headers=headers)
+    except httpx.TimeoutException:
+        return _reply(504, {"error": f"{backend_label(config)} did not answer /v1/models in time"})
+    except Exception:
+        return _reply(502, {"error": _cannot_connect_msg()})
+    if resp.status_code != 200:
+        try:
+            err = resp.json()
+        except Exception:
+            err = {"error": resp.text[:500]}
+        return _reply(resp.status_code, err if isinstance(err, dict) else {"error": str(err)})
+    try:
+        models = _strata_text_models(resp.json())
+    except Exception:
+        return _reply(502, {"error": "invalid JSON from Strata /v1/models"})
+
+    if path == "/api/tags":
+        return _reply(200, _ollama_tags_from_strata(models))
+
+    # /api/show
+    wanted = str(body_json.get("model") or body_json.get("name") or "").strip()
+    # Ollama clients may add ":latest" to a name that has no tag.
+    names = {wanted, wanted[: -len(":latest")]} if wanted.endswith(":latest") else {wanted}
+    match = next((m for m in models if m["id"] in names or names & set(m.get("aliases") or [])), None)
+    if match is None:
+        return _reply(404, {"error": f"model '{wanted}' not found"})
+    return _reply(200, _ollama_show_from_strata(match))
+
+
+async def handle_discovery(request: Request, logger: Optional[TrafficLogger] = None) -> Response:
+    """Ollama's discovery endpoints: answered from /v1/models with Strata, forwarded as-is with Ollama."""
+    if is_strata(get_config()):
+        return await handle_strata_ollama_discovery(request, logger)
+    return await handle_passthrough(request, logger)
+
+
 async def handle_passthrough(request: Request, logger: Optional[TrafficLogger] = None) -> Response:
     """Log and forward any unhandled request to Ollama as-is."""
     config = get_config()
@@ -454,7 +624,7 @@ async def handle_passthrough(request: Request, logger: Optional[TrafficLogger] =
     body_json = body_preview if isinstance(body_preview, dict) else None
     request_id = logger.log_request(method, path, dict(request.headers), body_json) if logger else None
 
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
     url = config.target + path
     if query:
         url += f"?{query}"
@@ -573,7 +743,7 @@ async def handle_v1_messages(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     if is_stream:
         _v1msg_url = config.target + request.url.path
@@ -650,7 +820,7 @@ async def handle_v1_messages(
     try:
         status_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             status_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -725,7 +895,7 @@ async def handle_v1_chat_completions(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     if is_stream:
         _v1cc_url = config.target + request.url.path
@@ -810,7 +980,7 @@ async def handle_v1_chat_completions(
     try:
         status_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             status_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -888,12 +1058,16 @@ async def _resolve_context_size(
     target: str,
     config_ctx: Optional[int],
 ) -> Optional[int]:
-    """Query /api/ps for the model's actual loaded context size; falls back to config."""
-    if model:
+    """The model's actual context size (Ollama: /api/ps, Strata: /v1/models); falls back to config."""
+    strata = is_strata(get_config())
+    if model or strata:
         try:
-            ps_info = await asyncio.to_thread(_get_ollama_ps_info, model, target)
-            if ps_info.get("context_size"):
-                return ps_info["context_size"]
+            if strata:
+                info = await asyncio.to_thread(_get_strata_model_info, model, target)
+            else:
+                info = await asyncio.to_thread(_get_ollama_ps_info, model, target)
+            if info.get("context_size"):
+                return info["context_size"]
         except Exception:
             pass
     return config_ctx
@@ -996,7 +1170,7 @@ async def handle_chat_request(
     try:
         response_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             response_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -1081,7 +1255,7 @@ async def handle_generate_request(
     try:
         response_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             response_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -1162,7 +1336,7 @@ async def handle_stream_chat(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     try:
         http_client, resp = await _start_streaming_request(
@@ -1270,7 +1444,7 @@ async def handle_stream_generate(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     try:
         http_client, resp = await _start_streaming_request(
