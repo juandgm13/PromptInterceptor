@@ -28,7 +28,7 @@ from .proxy import (
     handle_chat_request, handle_generate_request,
     handle_stream_chat, handle_stream_generate,
     handle_v1_messages, handle_v1_chat_completions,
-    handle_passthrough,
+    handle_passthrough, handle_discovery,
 )
 from .health import get_models as _get_models, get_status as _get_status
 from .cors_middleware import add_cors_middleware
@@ -110,6 +110,20 @@ def create_app() -> FastAPI:
     @app.post("/v1/chat/completions")
     async def v1_chat_completions_endpoint(request: Request):
         return await handle_v1_chat_completions(request, rule_engine, logger)
+
+    # Ollama's model discovery (OpenCode 2.x polls it): forwarded with Ollama, answered from
+    # /v1/models with Strata, which has no such endpoints.
+    @app.get("/api/tags")
+    async def tags_endpoint(request: Request):
+        return await handle_discovery(request, logger)
+
+    @app.post("/api/show")
+    async def show_endpoint(request: Request):
+        return await handle_discovery(request, logger)
+
+    @app.get("/api/version")
+    async def version_endpoint(request: Request):
+        return await handle_discovery(request, logger)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"])
     async def passthrough_endpoint(request: Request):

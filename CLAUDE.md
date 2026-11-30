@@ -107,7 +107,7 @@ Edit `prompt_interceptor/config.json`:
 - `rules`: List of matching/replacement modifiers
 - `dashboard_enabled`: Enable web dashboard
 - `dashboard_port`: Dashboard port (default: 9090)
-- `dashboard_hidden_paths`: Paths hidden from Live Prompts unless "Show model discovery" is ticked (default: `/api/tags`, `/api/show`)
+- `dashboard_hidden_paths`: Paths hidden from Live Prompts unless "Show model discovery" is ticked (default: `/api/tags`, `/api/show`, `/api/version`)
 
 ## API Endpoints
 
@@ -118,6 +118,7 @@ Edit `prompt_interceptor/config.json`:
 - `/api/generate/stream` - Stream generate
 - `/v1/messages` - Anthropic-compatible messages
 - `/v1/chat/completions` - OpenAI-compatible chat completions
+- `/api/tags`, `/api/show`, `/api/version` - Ollama model discovery (OpenCode 2.x); forwarded with Ollama, answered from Strata's `/v1/models` with Strata
 - `/health` - Health check
 - `/status` - Get status
 - `/dashboard` - Redirect to dashboard

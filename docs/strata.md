@@ -191,6 +191,16 @@ Two different files are involved. Keep them apart:
 OpenCode talks to the proxy, and the proxy talks to Strata. So OpenCode's `baseURL` is the proxy's address,
 exactly as with Ollama, and only PromptInterceptor's `config.json` knows that Strata is behind it.
 
+### Your existing `ollama` provider also sees Strata's model
+
+OpenCode 2.x lists the models of an Ollama provider by itself, by asking Ollama's `/api/tags` and `/api/show`.
+Strata has no such endpoints, so with `backend: "strata"` PromptInterceptor answers them itself, in Ollama's format,
+from Strata's `/v1/models` (the model id, its `context_length` as `strata.context_length`, and `tools` / `vision` capabilities).
+
+So the `ollama` provider you already have, pointing at the proxy (`http://localhost:8080/v1`), lists Strata's model with no change to `opencode.json`.
+A separate `strata` provider (below) is optional; it is useful to pin OpenCode's `limit.input` / `limit.output` and the API key.
+To see those calls in the dashboard, tick **Show model discovery**.
+
 ### With the launcher (recommended)
 
 Run `python -m prompt_interceptor`:

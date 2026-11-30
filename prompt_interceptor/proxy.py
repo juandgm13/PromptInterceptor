@@ -6,14 +6,15 @@ Handles HTTP proxying, async request forwarding, and response handling.
 
 import asyncio
 import json
-from typing import Optional, Dict, Any, AsyncIterator
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, AsyncIterator, List
 
 import httpx
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .bash_wrapper import patch_anthropic_body, patch_openai_body, is_windows_bash_mode
-from .config import get_config, effective_context_size, is_strata, backend_label
+from .config import get_config, effective_context_size, is_strata, backend_label, strata_auth_headers
 from .interceptor import interceptor
 from .logger import TrafficLogger, _get_ollama_ps_info, _get_strata_model_info
 from .response_normalizer import (
@@ -433,6 +434,124 @@ async def _handle_error_stream(
         logger.log_response(request_id, status_code, {}, error_json,
                             error_hint=_CONTEXT_OVERFLOW_HINT if explained is not None else None)
     return JSONResponse(status_code=status_code, content=error_json)
+
+
+# Ollama's model-discovery endpoints (/api/tags, /api/show, /api/version) are answered by the proxy
+# when the target is Strata, which has only /v1/models. OpenCode 2.x lists an Ollama provider's models through them.
+
+
+def _strata_details() -> Dict[str, Any]:
+    return {"format": "strata", "family": "strata", "families": ["strata"],
+            "parameter_size": "", "quantization_level": ""}
+
+
+def _strata_text_models(data: Any) -> List[Dict[str, Any]]:
+    """Text models of a Strata /v1/models answer (the image-generation entry is left out)."""
+    out = []
+    for m in (data or {}).get("data") or []:
+        if not isinstance(m, dict) or not m.get("id"):
+            continue
+        outputs = (m.get("architecture") or {}).get("output_modalities") or ["text"]
+        if "text" in outputs:
+            out.append(m)
+    return out
+
+
+def _strata_context(m: Dict[str, Any]) -> int:
+    for value in (m.get("context_length"), (m.get("limit") or {}).get("context"), m.get("max_model_len")):
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+    return 0
+
+
+def _ollama_tags_from_strata(models: List[Dict[str, Any]]) -> Dict[str, Any]:
+    tags = []
+    for m in models:
+        created = m.get("created")
+        modified = (datetime.fromtimestamp(created, tz=timezone.utc).isoformat()
+                    if isinstance(created, (int, float)) and created > 0 else datetime.now(timezone.utc).isoformat())
+        tags.append({"name": m["id"], "model": m["id"], "modified_at": modified, "size": 0, "digest": "",
+                     "details": _strata_details()})
+    return {"models": tags}
+
+
+def _ollama_show_from_strata(m: Dict[str, Any]) -> Dict[str, Any]:
+    capabilities = ["completion", "tools"]
+    if "image" in ((m.get("architecture") or {}).get("input_modalities") or []):
+        capabilities.append("vision")
+    model_info: Dict[str, Any] = {"general.architecture": "strata"}
+    ctx = _strata_context(m)
+    if ctx:
+        model_info["strata.context_length"] = ctx
+    return {"modelfile": "", "parameters": "", "template": "", "details": _strata_details(),
+            "model_info": model_info, "capabilities": capabilities}
+
+
+async def handle_strata_ollama_discovery(request: Request, logger: Optional[TrafficLogger] = None) -> Response:
+    """Answer Ollama's /api/tags, /api/show and /api/version from Strata's GET /v1/models.
+
+    Strata has no Ollama endpoints, so OpenCode's Ollama provider would list no model. The client's own
+    Authorization header is used when it sends one, otherwise the configured Strata API key.
+    """
+    config = get_config()
+    path = str(request.url.path)
+    body = await request.body()
+    try:
+        body_json = json.loads(body) if body else {}
+    except (json.JSONDecodeError, ValueError):
+        body_json = {}
+    if not isinstance(body_json, dict):
+        body_json = {}
+    request_id = logger.log_request(request.method, path, dict(request.headers), body_json) if logger else None
+    if logger:
+        logger.start_timer(request_id)
+
+    def _reply(status: int, content: Dict[str, Any]) -> Response:
+        if logger:
+            logger.log_response(request_id, status, {}, content)
+        return JSONResponse(status_code=status, content=content)
+
+    if path == "/api/version":
+        return _reply(200, {"version": "0.0.0-strata"})
+
+    client_auth = request.headers.get("authorization")
+    headers = {"Authorization": client_auth} if client_auth else strata_auth_headers(config)
+    try:
+        async with httpx.AsyncClient(timeout=_httpx_timeout(config.health_timeout or 5)) as client:
+            resp = await client.get(config.target + "/v1/models", headers=headers)
+    except httpx.TimeoutException:
+        return _reply(504, {"error": f"{backend_label(config)} did not answer /v1/models in time"})
+    except Exception:
+        return _reply(502, {"error": _cannot_connect_msg()})
+    if resp.status_code != 200:
+        try:
+            err = resp.json()
+        except Exception:
+            err = {"error": resp.text[:500]}
+        return _reply(resp.status_code, err if isinstance(err, dict) else {"error": str(err)})
+    try:
+        models = _strata_text_models(resp.json())
+    except Exception:
+        return _reply(502, {"error": "invalid JSON from Strata /v1/models"})
+
+    if path == "/api/tags":
+        return _reply(200, _ollama_tags_from_strata(models))
+
+    # /api/show
+    wanted = str(body_json.get("model") or body_json.get("name") or "").strip()
+    # Ollama clients may add ":latest" to a name that has no tag.
+    names = {wanted, wanted[: -len(":latest")]} if wanted.endswith(":latest") else {wanted}
+    match = next((m for m in models if m["id"] in names or names & set(m.get("aliases") or [])), None)
+    if match is None:
+        return _reply(404, {"error": f"model '{wanted}' not found"})
+    return _reply(200, _ollama_show_from_strata(match))
+
+
+async def handle_discovery(request: Request, logger: Optional[TrafficLogger] = None) -> Response:
+    """Ollama's discovery endpoints: answered from /v1/models with Strata, forwarded as-is with Ollama."""
+    if is_strata(get_config()):
+        return await handle_strata_ollama_discovery(request, logger)
+    return await handle_passthrough(request, logger)
 
 
 async def handle_passthrough(request: Request, logger: Optional[TrafficLogger] = None) -> Response:

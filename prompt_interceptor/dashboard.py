@@ -288,7 +288,7 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
       <h2 style="margin-bottom:0">Live Prompts</h2>
       <div style="display:flex;gap:6px">
-        <label title="/api/tags, /api/show — polled by OpenCode 2.0+ to list models" style="display:flex;align-items:center;gap:4px;font-size:.8em;color:#aaa;cursor:pointer;margin-right:6px">
+        <label title="/api/tags, /api/show, /api/version — polled by OpenCode 2.0+ to list models" style="display:flex;align-items:center;gap:4px;font-size:.8em;color:#aaa;cursor:pointer;margin-right:6px">
           <input type="checkbox" id="show-discovery" onchange="toggleDiscovery(this.checked)"> Show model discovery
         </label>
         <button class="btn-add" onclick="loadFile()" style="background:#0d3b66;border-color:#1a5b8a;color:#4fc3f7">&#128193; Load</button>
@@ -399,11 +399,11 @@ let _editModalId = null;
 let _proxyStatusData = null;
 let _fileMode = false;
 let _loadedLogs = null;
-// Model discovery calls (/api/tags, /api/show) are hidden unless the viewer opts in.
+// Model discovery calls (/api/tags, /api/show, /api/version) are hidden unless the viewer opts in.
 let _showDiscovery = false;
 try { _showDiscovery = localStorage.getItem('pi.showDiscovery') === '1'; } catch (e) {}
 // Server-provided list (config.dashboard_hidden_paths); also applied to loaded files.
-let _hiddenPaths = ['/api/tags', '/api/show'];
+let _hiddenPaths = ['/api/tags', '/api/show', '/api/version'];
 let _currentModalLog = null;
 let _currentModalId = null;
 let _alertSettings = { context_alert_enabled: true, context_alert_threshold: 80 };

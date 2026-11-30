@@ -490,3 +490,122 @@ def test_package_key_follows_siblings_and_user_names_are_kept():
     out = _apply_opencode_provider(out, "llama3", "http://localhost:8080", backend="ollama")
     assert out["providers"]["ollama"]["models"]["llama3"]["name"] == "My Llama"
     assert out["providers"]["ollama"]["settings"]["baseURL"] == "http://localhost:8080/v1"
+
+
+# ---------------------------------------------------------------------------
+# Ollama model discovery (/api/tags, /api/show, /api/version) emulated for Strata
+# ---------------------------------------------------------------------------
+
+def _strata_proxy_client(monkeypatch, tmp_path, handler, **cfg_kw):
+    """An ASGI client for the proxy app with backend=strata; Strata's answers come from `handler`."""
+    import prompt_interceptor.main as main_mod
+    import prompt_interceptor.proxy as proxy_mod
+    import prompt_interceptor.rules_engine as re_mod
+    import prompt_interceptor.logger as logger_mod
+    import prompt_interceptor.health as health_mod
+    import prompt_interceptor.cors_middleware as cors_mod
+    cfg = Config(backend=cfg_kw.pop("backend", "strata"), target="http://strata:8081",
+                 log_dir=str(tmp_path / "logs"), **cfg_kw)
+    for mod in (main_mod, proxy_mod, re_mod, logger_mod, cors_mod, health_mod):
+        monkeypatch.setattr(mod, "get_config", lambda: cfg)
+    real = httpx.AsyncClient
+
+    def factory(*args, **kwargs):
+        kwargs.pop("transport", None)
+        return real(*args, transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(proxy_mod.httpx, "AsyncClient", factory)
+    app = main_mod.create_app()
+    return real(transport=httpx.ASGITransport(app=app), base_url="http://proxy")
+
+
+def _models_handler(seen=None, key=None):
+    def handler(request):
+        if seen is not None:
+            seen.append((request.url.path, request.headers.get("authorization")))
+        if key and request.headers.get("authorization") != f"Bearer {key}":
+            return httpx.Response(401, json={"error": {"message": "missing or wrong API key"}})
+        if request.url.path == "/v1/models":
+            data = json.loads(json.dumps(_STRATA_MODELS))
+            data["data"][0]["architecture"]["input_modalities"] = ["text", "image"]
+            data["data"][0]["created"] = 1795000000
+            return httpx.Response(200, json=data)
+        return httpx.Response(404, json={"error": "not found"})
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_api_tags_lists_strata_text_models(monkeypatch, tmp_path):
+    seen = []
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler(seen)) as client:
+        r = await client.get("/api/tags")
+    assert r.status_code == 200
+    models = r.json()["models"]
+    assert [m["name"] for m in models] == ["qwen3.8-flash-next-q2_0"]
+    assert models[0]["model"] == "qwen3.8-flash-next-q2_0"
+    assert models[0]["details"]["family"] == "strata"
+    assert models[0]["modified_at"].startswith("2026-")
+    assert seen == [("/v1/models", None)]
+
+
+@pytest.mark.asyncio
+async def test_api_show_reports_context_and_capabilities(monkeypatch, tmp_path):
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler()) as client:
+        r = await client.post("/api/show", json={"model": "qwen3.8-flash-next-q2_0"})
+        by_alias = await client.post("/api/show", json={"name": "qwen:latest"})
+        missing = await client.post("/api/show", json={"model": "nope"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["model_info"]["strata.context_length"] == 131072
+    assert body["model_info"]["general.architecture"] == "strata"
+    assert body["capabilities"] == ["completion", "tools", "vision"]
+    assert by_alias.status_code == 200
+    assert by_alias.json()["model_info"]["strata.context_length"] == 131072
+    assert missing.status_code == 404
+    assert "nope" in missing.json()["error"]
+
+
+@pytest.mark.asyncio
+async def test_api_version_with_strata(monkeypatch, tmp_path):
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler()) as client:
+        r = await client.get("/api/version")
+    assert r.status_code == 200 and r.json()["version"].endswith("strata")
+
+
+@pytest.mark.asyncio
+async def test_discovery_uses_client_key_then_configured_key(monkeypatch, tmp_path):
+    seen = []
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler(seen, key="secret"),
+                                    strata_api_key="secret") as client:
+        ok = await client.get("/api/tags")
+        wrong = await client.get("/api/tags", headers={"Authorization": "Bearer other"})
+    assert ok.status_code == 200
+    assert wrong.status_code == 401
+    assert [h for _, h in seen] == ["Bearer secret", "Bearer other"]
+
+
+@pytest.mark.asyncio
+async def test_discovery_strata_down_gives_502(monkeypatch, tmp_path):
+    def down(request):
+        raise httpx.ConnectError("refused")
+    async with _strata_proxy_client(monkeypatch, tmp_path, down) as client:
+        r = await client.get("/api/tags")
+    assert r.status_code == 502
+    assert "Strata" in r.json()["error"]
+
+
+@pytest.mark.asyncio
+async def test_discovery_passes_through_with_ollama(monkeypatch, tmp_path):
+    import prompt_interceptor.proxy as proxy_mod
+    called = []
+
+    async def fake_passthrough(request, logger=None):
+        called.append(request.url.path)
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"models": [{"name": "llama3"}]})
+
+    monkeypatch.setattr(proxy_mod, "handle_passthrough", fake_passthrough)
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler(), backend="ollama") as client:
+        r = await client.get("/api/tags")
+    assert r.json() == {"models": [{"name": "llama3"}]}
+    assert called == ["/api/tags"]

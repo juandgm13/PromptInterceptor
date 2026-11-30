@@ -18,6 +18,19 @@ These endpoints replicate the Ollama API and the OpenAI / Anthropic-compatible A
 | `POST` | `/v1/chat/completions` | OpenAI-compatible chat completions — forwarded to the target. With Ollama, `options.num_ctx` may be injected (`inject_context_size`); with Strata never |
 | `ANY` | `/{path}` | Pass-through: any other path (e.g. `/api/tags`, `/api/ps`, Strata's `/v1/models`) is forwarded to the target as-is and logged to disk |
 
+### Model discovery with Strata
+
+OpenCode 2.x lists an Ollama provider's models through `/api/tags` and `/api/show`. With Ollama these calls are forwarded as-is.
+With `backend: "strata"` (Strata has no Ollama endpoints) the proxy answers them from Strata's `GET /v1/models`:
+
+| Method | Path | Answer with Strata |
+|--------|------|--------------------|
+| `GET` | `/api/tags` | `{"models": [{"name": id, "model": id, "modified_at", "size": 0, "digest": "", "details": {"family": "strata", ...}}]}`, text models only |
+| `POST` | `/api/show` | Body `{"model": id}` (or `"name"`; a trailing `:latest` and Strata aliases are accepted). `{"model_info": {"general.architecture": "strata", "strata.context_length": N}, "capabilities": ["completion", "tools", "vision"?], ...}`; unknown id → 404 |
+| `GET` | `/api/version` | `{"version": "0.0.0-strata"}` |
+
+The client's `Authorization` header is used for the `/v1/models` call, or `strata_api_key` when the client sends none. Strata unreachable → 502; a refused key → Strata's 401.
+
 ### Example: Chat Request
 
 ```http
@@ -106,7 +119,7 @@ Content-Type: application/json
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
+| `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`, `/api/version`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
 | `GET` | `/api/logs/{request_id}` | One full log entry, images included |
 | `GET` | `/api/logs/{request_id}/images` | Images sent in that request, ready for `<img src>` |
 | `DELETE` | `/api/logs/{request_id}` | Delete one log entry |

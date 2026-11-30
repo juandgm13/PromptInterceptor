@@ -907,7 +907,9 @@ class LauncherWindow:
             models = _fetch_ollama_models(target)
         if models:
             self._active_target = target
-            self.root.after(0, lambda: self.status_var.set(f"{label} running."))
+            running = (f"{label} running. OpenCode's ollama provider lists its model too." if strata
+                       else f"{label} running.")
+            self.root.after(0, lambda: self.status_var.set(running))
             self.root.after(0, self._on_models_ready, models)
             return
 

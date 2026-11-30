@@ -74,6 +74,7 @@ These explanations apply to Ollama only; with Strata its errors are passed throu
 | Models (`/api/models`, launcher) | `GET /api/tags` | `GET /v1/models` |
 | GPU / CPU offload column | From `/api/ps` | Empty |
 | OpenCode config | `ollama` provider; OpenCode 2.0+ lists the models itself | `strata` provider with the model pinned and `limit.context` / `limit.input` / `limit.output` |
+| Model discovery for OpenCode (`/api/tags`, `/api/show`, `/api/version`) | Forwarded to Ollama | Answered by the proxy from `GET /v1/models` (`handle_strata_ollama_discovery` in `proxy.py`) |
 | Error explanations | Yes | No |
 
 ## Proxy Modes

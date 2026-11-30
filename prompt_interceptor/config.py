@@ -67,7 +67,7 @@ class Config(BaseModel):
     # Request paths left out of the dashboard's Live Prompts table unless the viewer
     # ticks "Show model discovery". OpenCode 2.0+ polls these constantly to list models.
     # They are still proxied and logged to disk.
-    dashboard_hidden_paths: List[str] = Field(default_factory=lambda: ["/api/tags", "/api/show"])
+    dashboard_hidden_paths: List[str] = Field(default_factory=lambda: ["/api/tags", "/api/show", "/api/version"])
 
     # Context usage alert
     context_alert_enabled: bool = True
