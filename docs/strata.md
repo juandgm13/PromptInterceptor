@@ -129,7 +129,8 @@ In the PromptInterceptor launcher on the other PC:
 
 Check from that PC with `curl http://<IP>:8081/health`; it should answer `"status": "ok"`.
 
-With a key, **Check Strata** sends it, and the launcher writes it into OpenCode's config (see [Configure PromptInterceptor and OpenCode](#configure-promptinterceptor-and-opencode)).
+With a key, **Check Strata** sends it and saves it as `strata_api_key`. From then on the proxy adds it to every request from this PC that has no key
+(see [What changes in the proxy](#what-changes-in-the-proxy-with-backend-strata)), so OpenCode works with its `ollama` provider and no key in `opencode.json`.
 A wrong or missing key is reported as "Strata needs an API key (or the key is wrong)".
 
 ## A PC without internet: prepare and copy
@@ -199,7 +200,12 @@ from Strata's `/v1/models` (the model id, its `context_length` as `strata.contex
 
 So the `ollama` provider you already have, pointing at the proxy (`http://localhost:8080/v1`), lists Strata's model with no change to `opencode.json`.
 A separate `strata` provider (below) is optional; it is useful to pin OpenCode's `limit.input` / `limit.output` and the API key.
-To see those calls in the dashboard, tick **Show model discovery**.
+To see those calls in the dashboard, tick **Show model discovery**; the proxy console also prints one line per answer
+(`[PromptInterceptor] STRATA GET /api/tags -> 200 (1 model(s))`).
+
+**The provider key must be exactly `ollama`.** OpenCode only auto-discovers models for a provider named `ollama`.
+If you rename it (for example to `promptinterceptor`), OpenCode shows only the models written in its `models` block,
+and a pinned Ollama model name then fails on Strata. The display `name` can be anything.
 
 ### With the launcher (recommended)
 
@@ -269,7 +275,10 @@ The launcher saves `config.json` and writes the `strata` provider into `opencode
 - The dashboard's context % uses the `context_length` from `GET /v1/models`.
 - The target health check uses `GET /health`.
 - The dashboard's GPU column stays empty, because Strata has no `/api/ps`.
-- The client's `Authorization` header is forwarded unchanged. If Strata has a key, every client must send it (the launcher sets it for OpenCode).
-  The proxy uses `strata_api_key` only for its own `/v1/models` lookups (models list, context %), and never adds it to a client's request,
-  so a client without the key is still refused by Strata, even through the proxy.
+- **API key:** a client's own `Authorization` (or `x-api-key`) header is forwarded unchanged.
+  A request **from this PC** (a loopback address) without a key gets `Authorization: Bearer <strata_api_key>` added on its way to Strata,
+  so OpenCode's `ollama` provider needs no key in `opencode.json`.
+  A client **on another PC** that reaches the proxy port must send the key itself; without it Strata answers 401, so its protection holds on the network.
+  The added key is only on the outbound request: it is never written to the logs.
+  The proxy also uses `strata_api_key` for its own `/v1/models` lookups (models list, context %).
 - **Python App** keeps speaking Ollama's native API, so it does not work with Strata.

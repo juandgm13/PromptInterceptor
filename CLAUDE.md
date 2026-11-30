@@ -100,7 +100,7 @@ Edit `prompt_interceptor/config.json`:
 - `proxy_port`: Port for proxy server (default: 8080)
 - `target`: Ollama target URL (default: http://localhost:11434)
 - `backend`: `"ollama"` (default) or `"strata"` (Strata on `http://127.0.0.1:8081`: no num_ctx injection, context read from `/v1/models`, OpenCode gets a `strata` provider; see `docs/strata.md`)
-- `strata_api_key`: Key of a Strata server started with `--api-key` (launcher "API Key" field, shown only with Strata); used for the launcher check, `opencode.json` and the proxy's own lookups, never added to client requests
+- `strata_api_key`: Key of a Strata server started with `--api-key` (launcher "API Key" field, shown only with Strata); used for the launcher check, `opencode.json`, the proxy's own lookups, and added to requests from this PC (loopback) that carry no key (never logged; remote clients must send their own)
 - `mode`: `"passthrough"` or `"intercept"`
 - `context_size`: Context window injected as `options.num_ctx` into requests (overrides the client value; 0 = off)
 - `inject_context_size`: Enables the `context_size` override; the launcher sets it only for Python App (Only Proxy / Open Code / headless keep Ollama's default)

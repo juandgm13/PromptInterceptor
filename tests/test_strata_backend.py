@@ -496,7 +496,7 @@ def test_package_key_follows_siblings_and_user_names_are_kept():
 # Ollama model discovery (/api/tags, /api/show, /api/version) emulated for Strata
 # ---------------------------------------------------------------------------
 
-def _strata_proxy_client(monkeypatch, tmp_path, handler, **cfg_kw):
+def _strata_proxy_client(monkeypatch, tmp_path, handler, client_host="127.0.0.1", **cfg_kw):
     """An ASGI client for the proxy app with backend=strata; Strata's answers come from `handler`."""
     import prompt_interceptor.main as main_mod
     import prompt_interceptor.proxy as proxy_mod
@@ -516,7 +516,7 @@ def _strata_proxy_client(monkeypatch, tmp_path, handler, **cfg_kw):
 
     monkeypatch.setattr(proxy_mod.httpx, "AsyncClient", factory)
     app = main_mod.create_app()
-    return real(transport=httpx.ASGITransport(app=app), base_url="http://proxy")
+    return real(transport=httpx.ASGITransport(app=app, client=(client_host, 50000)), base_url="http://proxy")
 
 
 def _models_handler(seen=None, key=None):
@@ -609,3 +609,102 @@ async def test_discovery_passes_through_with_ollama(monkeypatch, tmp_path):
         r = await client.get("/api/tags")
     assert r.json() == {"models": [{"name": "llama3"}]}
     assert called == ["/api/tags"]
+
+
+# ---------------------------------------------------------------------------
+# Strata API key added by the proxy for clients on this PC
+# ---------------------------------------------------------------------------
+
+def _keyed_proxy(monkeypatch, tmp_path, handler, client_host="127.0.0.1", **cfg_kw):
+    return _strata_proxy_client(monkeypatch, tmp_path, handler, client_host=client_host, **cfg_kw)
+
+
+def _chat_handler(seen, key="secret"):
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        if request.headers.get("authorization") != f"Bearer {key}":
+            return httpx.Response(401, json={"error": {"message": "missing or wrong API key"}})
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=_STRATA_MODELS)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "ok"},
+                                                      "finish_reason": "stop", "index": 0}],
+                                         "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    return handler
+
+
+_CHAT = {"model": "qwen3.8-27b_XS", "messages": [{"role": "user", "content": "hi"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+async def test_local_client_without_key_gets_strata_key(monkeypatch, tmp_path, host):
+    seen = []
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), client_host=host,
+                            strata_api_key="secret", mode="passthrough") as client:
+        r = await client.post("/v1/chat/completions", json=_CHAT)
+    assert r.status_code == 200
+    assert seen == ["Bearer secret"]
+
+
+@pytest.mark.asyncio
+async def test_local_client_own_key_is_kept(monkeypatch, tmp_path):
+    seen = []
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), strata_api_key="secret",
+                            mode="passthrough") as client:
+        r = await client.post("/v1/chat/completions", json=_CHAT, headers={"Authorization": "Bearer mine"})
+    assert r.status_code == 401
+    assert seen == ["Bearer mine"]
+
+
+@pytest.mark.asyncio
+async def test_remote_client_without_key_is_refused(monkeypatch, tmp_path):
+    seen = []
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), client_host="192.168.1.50",
+                            strata_api_key="secret", mode="passthrough") as client:
+        r = await client.post("/v1/chat/completions", json=_CHAT)
+        tags = await client.get("/api/tags")
+    assert r.status_code == 401
+    assert tags.status_code == 401
+    assert seen == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_no_key_added_with_ollama_or_empty_key(monkeypatch, tmp_path):
+    seen = []
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), backend="ollama",
+                            strata_api_key="secret", mode="passthrough") as client:
+        await client.post("/v1/chat/completions", json=_CHAT)
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), strata_api_key="",
+                            mode="passthrough") as client:
+        await client.post("/v1/chat/completions", json=_CHAT)
+    assert seen == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_injected_key_is_not_logged(monkeypatch, tmp_path):
+    seen = []
+    async with _keyed_proxy(monkeypatch, tmp_path, _chat_handler(seen), strata_api_key="topsecret-key",
+                            mode="passthrough") as client:
+        await client.post("/v1/chat/completions", json=_CHAT)
+    stored = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "logs").rglob("*.json"))
+    assert stored and "topsecret-key" not in stored
+
+
+@pytest.mark.asyncio
+async def test_discovery_prints_console_line(monkeypatch, tmp_path, capsys):
+    async with _strata_proxy_client(monkeypatch, tmp_path, _models_handler()) as client:
+        await client.get("/api/tags")
+        await client.post("/api/show", json={"model": "nope"})
+    out = capsys.readouterr().out
+    assert "[PromptInterceptor] STRATA GET /api/tags -> 200 (1 model(s))" in out
+    assert "STRATA POST /api/show -> 404" in out
+
+
+def test_is_local_client_variants():
+    from types import SimpleNamespace
+    from prompt_interceptor.proxy import _is_local_client
+    req = lambda host: SimpleNamespace(client=SimpleNamespace(host=host) if host else None)
+    assert _is_local_client(req("127.0.0.1")) and _is_local_client(req("::1"))
+    assert _is_local_client(req("::ffff:127.0.0.1")) and _is_local_client(req("localhost"))
+    assert not _is_local_client(req("192.168.1.50")) and not _is_local_client(req(None))
+    assert not _is_local_client(req("testclient"))

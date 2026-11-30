@@ -5,6 +5,7 @@ Handles HTTP proxying, async request forwarding, and response handling.
 """
 
 import asyncio
+import ipaddress
 import json
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, AsyncIterator, List
@@ -45,6 +46,45 @@ _HOP_BY_HOP = frozenset({
 def _forward_headers(headers: Dict[str, str]) -> Dict[str, str]:
     """Strip hop-by-hop headers before forwarding."""
     return {k: v for k, v in headers.items() if k.lower() not in _HOP_BY_HOP}
+
+
+def _is_local_client(request: Request) -> bool:
+    """True when the request comes from this PC (a loopback address: 127.x, ::1, ::ffff:127.x)."""
+    host = getattr(getattr(request, "client", None), "host", None)
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return bool(addr.is_loopback or (mapped is not None and mapped.is_loopback))
+
+
+def _strata_key_for(request: Request) -> Dict[str, str]:
+    """Strata's API key for a request from this PC that carries no key of its own ({} otherwise).
+
+    OpenCode's Ollama provider sends no key, so a key-protected Strata would refuse it. Clients on
+    other PCs that reach the proxy port must still send the key themselves.
+    """
+    config = get_config()
+    if request.headers.get("authorization") or request.headers.get("x-api-key"):
+        return {}
+    if not _is_local_client(request):
+        return {}
+    return strata_auth_headers(config)
+
+
+def _upstream_headers(request: Request) -> Dict[str, str]:
+    """Headers forwarded to the target: the client's (hop-by-hop removed), plus Strata's key for a local client without one.
+
+    Only the outbound request gets the key; the logged request keeps the client's own headers.
+    """
+    headers = _forward_headers(dict(request.headers))
+    headers.update(_strata_key_for(request))
+    return headers
 
 
 def _cannot_connect_msg() -> str:
@@ -509,13 +549,21 @@ async def handle_strata_ollama_discovery(request: Request, logger: Optional[Traf
     def _reply(status: int, content: Dict[str, Any]) -> Response:
         if logger:
             logger.log_response(request_id, status, {}, content)
+        if path == "/api/tags" and status == 200:
+            detail = f"{len(content.get('models') or [])} model(s)"
+        elif path == "/api/show" and status == 200:
+            detail = str(body_json.get("model") or body_json.get("name") or "")
+        else:
+            detail = str(content.get("error") or content.get("version") or "")
+        print(f"[PromptInterceptor] STRATA {request.method} {path} -> {status} ({detail})")
         return JSONResponse(status_code=status, content=content)
 
     if path == "/api/version":
         return _reply(200, {"version": "0.0.0-strata"})
 
-    client_auth = request.headers.get("authorization")
-    headers = {"Authorization": client_auth} if client_auth else strata_auth_headers(config)
+    # The client's own key, or Strata's key for a local client without one (same rule as chat requests).
+    headers = {k: v for k, v in request.headers.items() if k.lower() in ("authorization", "x-api-key")}
+    headers.update(_strata_key_for(request))
     try:
         async with httpx.AsyncClient(timeout=_httpx_timeout(config.health_timeout or 5)) as client:
             resp = await client.get(config.target + "/v1/models", headers=headers)
@@ -576,7 +624,7 @@ async def handle_passthrough(request: Request, logger: Optional[TrafficLogger] =
     body_json = body_preview if isinstance(body_preview, dict) else None
     request_id = logger.log_request(method, path, dict(request.headers), body_json) if logger else None
 
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
     url = config.target + path
     if query:
         url += f"?{query}"
@@ -695,7 +743,7 @@ async def handle_v1_messages(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     if is_stream:
         _v1msg_url = config.target + request.url.path
@@ -772,7 +820,7 @@ async def handle_v1_messages(
     try:
         status_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             status_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -847,7 +895,7 @@ async def handle_v1_chat_completions(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     if is_stream:
         _v1cc_url = config.target + request.url.path
@@ -932,7 +980,7 @@ async def handle_v1_chat_completions(
     try:
         status_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             status_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -1122,7 +1170,7 @@ async def handle_chat_request(
     try:
         response_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             response_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -1207,7 +1255,7 @@ async def handle_generate_request(
     try:
         response_code, response_headers, response_body = await _fetch_from_ollama(
             config.target, "POST", request.url.path,
-            dict(request.headers), body_bytes, config.timeout,
+            _upstream_headers(request), body_bytes, config.timeout,
         )
         explained = await _explained_error_response(
             response_code, response_body, (body_json or {}).get("model"), logger, request_id
@@ -1288,7 +1336,7 @@ async def handle_stream_chat(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     try:
         http_client, resp = await _start_streaming_request(
@@ -1396,7 +1444,7 @@ async def handle_stream_generate(
 
     body_bytes = json.dumps(body_json).encode("utf-8") if body_json else b""
     logger.start_timer(request_id)
-    forward_headers = _forward_headers(dict(request.headers))
+    forward_headers = _upstream_headers(request)
 
     try:
         http_client, resp = await _start_streaming_request(
