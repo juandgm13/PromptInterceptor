@@ -60,6 +60,7 @@ The launcher guides you through three steps. Each step unlocks the next.
 |---|---|
 | **Engine** | The inference engine: **Ollama** _(default)_ or **Strata**. The default port follows it: 11434 for Ollama, 8081 for Strata. The Step 1 title, the host label and the Check button name the selected engine. |
 | **Host** | IP or hostname of the server (default: `127.0.0.1`), or `host:port` for another port. |
+| **API Key** _(Strata only)_ | Optional. The key of a Strata server started with `--api-key`. Used by **Check Strata** and written into OpenCode's config. Hidden with Ollama, which has no API key. |
 | **Check Ollama / Check Strata** | Connects to the server, fetches its models (Ollama: `/api/tags`; Strata: `/v1/models`, with each model's context size), and unlocks Step 2. The server must already be running (`ollama serve`, or Strata's `run-<model>.bat`). With Strata the check refuses a port equal to the proxy port: Strata's own default is 8080, so start it with `--port 8081`. |
 
 If the check fails, start the server manually and click **Check** again.

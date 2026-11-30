@@ -14,7 +14,7 @@ import shutil
 
 import httpx
 
-from .config import get_config, effective_context_size, is_strata
+from .config import get_config, effective_context_size, is_strata, strata_auth_headers
 
 # Max in-flight request timers kept in memory (see TrafficLogger.start_timer).
 _MAX_TIMERS = 512
@@ -181,18 +181,21 @@ def _get_ollama_ps_info(model: str, target: str) -> Dict[str, Any]:
     return {}
 
 
-def _get_strata_model_info(model: Optional[str], target: str) -> Dict[str, Any]:
+def _get_strata_model_info(model: Optional[str], target: str,
+                           headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """
     Query a Strata server's GET /v1/models for the served model's context size.
 
     Strata reports the context it was started with as ``context_length`` (also ``limit.context``).
     The entry whose id or alias equals ``model`` wins; otherwise the first text model (Strata serves
     one model). Returns {"context_size": int} or {} on failure. Strata has no GPU/CPU offload report,
-    so ``offload`` is never set.
+    so ``offload`` is never set. ``headers`` defaults to the configured Strata API key.
     """
+    if headers is None:
+        headers = strata_auth_headers(get_config())
     try:
         with httpx.Client(timeout=3.0) as client:
-            r = client.get(f"{target}/v1/models")
+            r = client.get(f"{target}/v1/models", headers=headers)
             if r.status_code != 200:
                 return {}
             entries = [m for m in (r.json().get("data") or []) if isinstance(m, dict)]

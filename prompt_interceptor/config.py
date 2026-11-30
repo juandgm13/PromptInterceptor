@@ -30,6 +30,11 @@ class Config(BaseModel):
     # model starts, so no num_ctx is injected, and the context is read from GET /v1/models.
     backend: str = "ollama"
 
+    # API key of a Strata server started with --api-key (strata-launcher.bat -ApiKey). Used by the
+    # launcher's Check and written into opencode.json, and by the proxy's own /v1/models lookups.
+    # Never added to client requests: clients send their own Authorization header, which is forwarded.
+    strata_api_key: str = ""
+
     # Proxy mode: "passthrough" or "intercept"
     mode: str = "passthrough"
 
@@ -176,6 +181,14 @@ def is_strata(config: Config) -> bool:
 def backend_label(config: Config) -> str:
     """Human name of the configured backend, for messages ("Ollama" / "Strata")."""
     return BACKEND_LABELS.get((getattr(config, "backend", "ollama") or "ollama").lower(), "Ollama")
+
+
+def strata_auth_headers(config: Config) -> Dict[str, str]:
+    """Authorization header for the proxy's own requests to Strata ({} for Ollama or without a key)."""
+    key = (getattr(config, "strata_api_key", "") or "").strip()
+    if is_strata(config) and key:
+        return {"Authorization": f"Bearer {key}"}
+    return {}
 
 
 def effective_context_size(config: Config) -> Optional[int]:

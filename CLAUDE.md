@@ -47,7 +47,7 @@ Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 - Configuration management
 - Loads config.json
 - Provides config getter/setter
-- Fields include: proxy_port, target, backend (`ollama` | `strata`), mode, context_size, inject_context_size, rules, dashboard_*
+- Fields include: proxy_port, target, backend (`ollama` | `strata`), strata_api_key, mode, context_size, inject_context_size, rules, dashboard_*
 
 ### `prompt_interceptor/health.py`
 - Health check endpoints
@@ -100,6 +100,7 @@ Edit `prompt_interceptor/config.json`:
 - `proxy_port`: Port for proxy server (default: 8080)
 - `target`: Ollama target URL (default: http://localhost:11434)
 - `backend`: `"ollama"` (default) or `"strata"` (Strata on `http://127.0.0.1:8081`: no num_ctx injection, context read from `/v1/models`, OpenCode gets a `strata` provider; see `docs/strata.md`)
+- `strata_api_key`: Key of a Strata server started with `--api-key` (launcher "API Key" field, shown only with Strata); used for the launcher check, `opencode.json` and the proxy's own lookups, never added to client requests
 - `mode`: `"passthrough"` or `"intercept"`
 - `context_size`: Context window injected as `options.num_ctx` into requests (overrides the client value; 0 = off)
 - `inject_context_size`: Enables the `context_size` override; the launcher sets it only for Python App (Only Proxy / Open Code / headless keep Ollama's default)

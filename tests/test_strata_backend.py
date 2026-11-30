@@ -312,3 +312,101 @@ def test_launcher_generic_texts_do_not_name_ollama():
     assert '"Inference Engine Traffic Interceptor for AI Clients"' in src
     assert 'text="Engine:"' in src
     assert "Ollama Traffic Interceptor" not in src
+
+
+# ---------------------------------------------------------------------------
+# Strata API key
+# ---------------------------------------------------------------------------
+
+def test_strata_auth_headers_only_for_strata_with_key():
+    from prompt_interceptor.config import strata_auth_headers
+    assert strata_auth_headers(Config(backend="strata", strata_api_key=" secret ")) == {"Authorization": "Bearer secret"}
+    assert strata_auth_headers(Config(backend="strata")) == {}
+    assert strata_auth_headers(Config(backend="ollama", strata_api_key="secret")) == {}
+
+
+def test_get_strata_model_info_sends_configured_key(monkeypatch):
+    import prompt_interceptor.logger as logger_mod
+    _use_config(backend="strata", strata_api_key="secret")
+    seen = []
+
+    def handler(request):
+        seen.append(request.headers.get("authorization"))
+        if request.headers.get("authorization") != "Bearer secret":
+            return httpx.Response(401, json={"error": "key"})
+        return httpx.Response(200, json=_STRATA_MODELS)
+
+    _mock_httpx_client(monkeypatch, logger_mod, handler)
+    assert logger_mod._get_strata_model_info("qwen", "http://x") == {"context_size": 131072}
+    assert seen == ["Bearer secret"]
+
+
+def test_fetch_strata_models_sends_key_and_reports_refusal():
+    from prompt_interceptor import launcher
+    seen = []
+
+    def opener(request, timeout=3):
+        seen.append(request.get_header("Authorization"))
+        if request.get_header("Authorization") != "Bearer secret":
+            raise launcher.urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+        return _urlopen_returning(_STRATA_MODELS)(request, timeout)
+
+    with patch.object(launcher.urllib.request, "urlopen", opener):
+        assert launcher._fetch_strata_models("http://127.0.0.1:8081") is None
+        assert launcher._fetch_strata_models("http://127.0.0.1:8081", "secret") == {"qwen3.8-flash-next-q2_0": 131072}
+    assert seen == [None, "Bearer secret"]
+
+
+def test_apply_opencode_provider_writes_and_clears_api_key():
+    from prompt_interceptor.launcher import _apply_opencode_provider
+    cfg = _apply_opencode_provider({}, "qwen", "http://localhost:8080", backend="strata", context=0, api_key="secret")
+    assert cfg["provider"]["strata"]["options"]["apiKey"] == "secret"
+    cfg = _apply_opencode_provider(cfg, "qwen", "http://localhost:8080", backend="strata", context=0, api_key="")
+    assert "apiKey" not in cfg["provider"]["strata"]["options"]
+    ollama = _apply_opencode_provider({}, "llama3", "http://localhost:8080", backend="ollama")
+    assert "apiKey" not in ollama["provider"]["ollama"]["options"]
+
+
+def test_api_key_row_only_with_strata(tmp_path):
+    win, _ = _headless_win(Config(log_dir=str(tmp_path / "logs")))
+    win._row_api_key = MagicMock()
+    win._row_check = MagicMock()
+    win._refresh_api_key_row()
+    win._row_api_key.pack_forget.assert_called_once()
+    win._row_api_key.pack.assert_not_called()
+    win.backend_var.set("Strata")
+    win._on_backend_change()
+    win._row_api_key.pack.assert_called_once()
+    assert win._row_api_key.pack.call_args.kwargs.get("before") is win._row_check
+
+
+def test_api_key_ignored_with_ollama(tmp_path):
+    win, _ = _headless_win(Config(log_dir=str(tmp_path / "logs")))
+    win.api_key_var.set("secret")
+    assert win._api_key() == ""
+    win.backend_var.set("Strata")
+    assert win._api_key() == "secret"
+
+
+def test_check_strata_reports_missing_key(tmp_path):
+    from prompt_interceptor import launcher
+    win, mock_root = _headless_win(Config(log_dir=str(tmp_path / "logs"), backend="strata"))
+    mock_root.after.side_effect = lambda delay, fn, *args: fn(*args)
+    win.status_var = MagicMock()
+    win._launch_ollama_btn = MagicMock()
+    win.ollama_host_var.set("127.0.0.1")
+    with patch.object(launcher, "_fetch_strata_models", return_value=None):
+        win._check_or_launch_ollama()
+    assert "needs an API key" in win.status_var.set.call_args.args[0]
+
+
+def test_persist_saves_key_only_with_strata(tmp_path, monkeypatch):
+    from prompt_interceptor import launcher
+    cfg = Config(log_dir=str(tmp_path / "logs"))
+    win, _ = _headless_win(cfg)
+    monkeypatch.setattr(launcher, "get_config", lambda: cfg)
+    monkeypatch.setattr(launcher, "save_config", lambda c: None)
+    win.api_key_var.set("secret")
+    assert win._persist_ui_config().strata_api_key == ""
+    win.backend_var.set("Strata")
+    assert win._persist_ui_config().strata_api_key == "secret"

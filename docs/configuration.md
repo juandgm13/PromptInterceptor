@@ -49,6 +49,7 @@ Configuration is stored in `prompt_interceptor/config.json`. All fields are opti
 | `target` | string | `"http://localhost:11434"` | Ollama server URL |
 | `target_port` | int | `11434` | Ollama port (informational) |
 | `backend` | string | `"ollama"` | What runs at `target`: `"ollama"` or `"strata"` ([Strata](strata.md), OpenAI/Anthropic-compatible, usually `http://127.0.0.1:8081`). With `"strata"` no `num_ctx` is injected (Strata fixes the context when the model starts), the context size comes from `GET /v1/models`, the target health check uses `/health`, and the launcher writes a `strata` provider into `opencode.json`. Unknown values fall back to `"ollama"`. |
+| `strata_api_key` | string | `""` | API key of a Strata server started with `--api-key` (`strata-launcher.bat -ApiKey`). Only used when `backend` is `"strata"`: by the launcher's Check, written into `opencode.json` (`options.apiKey`), and by the proxy's own `/v1/models` lookups. It is **not** added to client requests: each client sends its own `Authorization` header, which the proxy forwards. The launcher sets it from its **API Key** field (shown only with Strata). |
 | `timeout` | int | `300` | Read timeout in seconds for requests forwarded to Ollama (`0` = no limit; connecting always times out after 10 s). On expiry the client gets `408 Request timeout` and the dashboard log entry is closed with that status |
 | `health_timeout` | float | `5.0` | Timeout for health-check requests to Ollama |
 

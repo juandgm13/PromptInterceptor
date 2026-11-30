@@ -234,7 +234,8 @@ def _warn_wsl_firewall(host_ip: str, port: int) -> None:
     )
 
 
-def _write_opencode_config_wsl(model: str, proxy_url: str, backend: str = "ollama", context: int = 0) -> None:
+def _write_opencode_config_wsl(model: str, proxy_url: str, backend: str = "ollama", context: int = 0,
+                               api_key: str = "") -> None:
     """Write/update opencode.json inside WSL via stdin pipe."""
     read_cmd = "cat ~/.config/opencode/opencode.json 2>/dev/null || echo '{}'"
     try:
@@ -249,7 +250,7 @@ def _write_opencode_config_wsl(model: str, proxy_url: str, backend: str = "ollam
     except Exception:
         existing = {}
 
-    _apply_opencode_provider(existing, model, proxy_url, backend, context)
+    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key)
     existing.setdefault("$schema", "https://opencode.ai/config.json")
 
     config_json = json.dumps(existing, indent=2)
@@ -317,18 +318,25 @@ def _fetch_ollama_models(target: str) -> list:
         return []
 
 
-def _fetch_strata_models(target: str) -> dict:
-    """Sync query to Strata's GET /v1/models. Returns {model_id: context_length} ({} if unreachable).
+def _fetch_strata_models(target: str, api_key: str = ""):
+    """Sync query to Strata's GET /v1/models. Returns {model_id: context_length} ({} if unreachable),
+    or None when Strata refuses the key (401/403: no key given, or a wrong one).
 
     Strata serves one model (plus its aliases) and reports the context it was started with, so the
     OpenCode config can carry the real window. An image-generation entry (no context) is left out.
     """
     url = target + "/v1/models"
+    request = urllib.request.Request(url)
+    if api_key:
+        request.add_header("Authorization", f"Bearer {api_key}")
     try:
-        with urllib.request.urlopen(url, timeout=3) as resp:
+        with urllib.request.urlopen(request, timeout=3) as resp:
             data = json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
-        print(f"[PromptInterceptor] Strata at {url} answered {exc.code} (an API key? see docs/strata.md)")
+        if exc.code in (401, 403):
+            print(f"[PromptInterceptor] Strata at {url} refused the API key ({exc.code})")
+            return None
+        print(f"[PromptInterceptor] Strata at {url} answered {exc.code}")
         return {}
     except urllib.error.URLError as exc:
         print(f"[PromptInterceptor] Cannot reach Strata at {url}: {exc}")
@@ -368,7 +376,7 @@ def _strata_opencode_limits(context: int) -> dict:
 
 
 def _apply_opencode_provider(existing: dict, model: str, proxy_url: str,
-                             backend: str = "ollama", context: int = 0) -> dict:
+                             backend: str = "ollama", context: int = 0, api_key: str = "") -> dict:
     """Add/update the provider entry for the backend in an opencode.json dict (in place; returned)."""
     providers = existing.setdefault("provider", {})
     if backend == "strata":
@@ -376,7 +384,13 @@ def _apply_opencode_provider(existing: dict, model: str, proxy_url: str,
             "npm": "@ai-sdk/openai-compatible",
             "name": "Strata (via PromptInterceptor)",
         })
-        entry.setdefault("options", {})["baseURL"] = f"{proxy_url}/v1"
+        options = entry.setdefault("options", {})
+        options["baseURL"] = f"{proxy_url}/v1"
+        # OpenCode sends it as Authorization: Bearer; the proxy forwards it to Strata unchanged.
+        if api_key:
+            options["apiKey"] = api_key
+        else:
+            options.pop("apiKey", None)
         if model:
             model_entry = {"name": model, "tool_call": True}
             limits = _strata_opencode_limits(context)
@@ -461,7 +475,7 @@ def _start_dashboard_thread():
 
 
 def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "",
-                           backend: str = "ollama", context: int = 0) -> None:
+                           backend: str = "ollama", context: int = 0, api_key: str = "") -> None:
     """Write/update .opencode/opencode.json in work_dir (or ~/.config/opencode if no work_dir)."""
     if work_dir:
         config_path = Path(work_dir) / ".opencode" / "opencode.json"
@@ -474,7 +488,7 @@ def _write_opencode_config(model: str, proxy_url: str, work_dir: str = "",
     except (json.JSONDecodeError, OSError):
         existing = {}
 
-    _apply_opencode_provider(existing, model, proxy_url, backend, context)
+    _apply_opencode_provider(existing, model, proxy_url, backend, context, api_key)
 
     # Enforce key order: $schema first, then shell (Windows only), then the rest
     existing.pop("$schema", None)
@@ -534,6 +548,7 @@ class LauncherWindow:
         self.model_var.set("")
         self._strata_contexts = {}
         self._set_step2_enabled(False)
+        self._refresh_api_key_row()
         self._refresh_client_list()
         self.status_var.set(f"{label} selected — click Check {label}.")
 
@@ -665,8 +680,17 @@ class LauncherWindow:
         self._host_entry = ttk.Entry(row_host, textvariable=self.ollama_host_var, width=22)
         self._host_entry.pack(side="left")
 
+        # API Key row (Strata only: Ollama has no API key). Packed by _refresh_api_key_row.
+        self._row_api_key = ttk.Frame(self.root)
+        ttk.Label(self._row_api_key, text="API Key:", width=14, anchor="w").pack(side="left")
+        self.api_key_var = tk.StringVar(value=config.strata_api_key)
+        self._api_key_entry = ttk.Entry(self._row_api_key, textvariable=self.api_key_var, width=22, show="*")
+        self._api_key_entry.pack(side="left")
+        ttk.Label(self._row_api_key, text=" optional", style="Section.TLabel").pack(side="left")
+
         row1c = ttk.Frame(self.root)
         row1c.pack(fill="x", padx=20, pady=(2, 10))
+        self._row_check = row1c
         ttk.Label(row1c, text="", width=14).pack(side="left")
         self._launch_ollama_btn = ttk.Button(row1c, text=f"Check {label}",
                                               style="Action.TButton",
@@ -802,7 +826,8 @@ class LauncherWindow:
         ttk.Button(self._exit_block, text="Exit", style="Exit.TButton",
                    command=self.root.destroy).pack()
 
-        # Show the clients for the saved engine and the rows for the initial selection
+        # Show the API Key row and the clients for the saved engine, and the rows for the initial selection
+        self._refresh_api_key_row()
         self._refresh_client_list()
 
     # ── Step 1: Ollama ──
@@ -834,7 +859,14 @@ class LauncherWindow:
             return
 
         if strata:
-            contexts = _fetch_strata_models(target)
+            contexts = _fetch_strata_models(target, self._api_key())
+            if contexts is None:
+                self._strata_contexts = {}
+                self.root.after(0, lambda: self._launch_ollama_btn.config(state="normal"))
+                self.root.after(0, lambda: self.status_var.set(
+                    "Strata needs an API key (or the key is wrong) — fill API Key and click Check again."
+                ))
+                return
             self._strata_contexts = contexts
             models = list(contexts)
         else:
@@ -1007,6 +1039,29 @@ class LauncherWindow:
         # Only the native CLI: the detected version says nothing about a WSL install.
         return cmd_name == "opencode" and _opencode_auto_models(_CLIENT_VERSIONS.get("opencode"))
 
+    def _api_key(self) -> str:
+        """The Strata API key typed in the launcher ("" with Ollama, which has no key)."""
+        if self._backend() != "strata":
+            return ""
+        var = getattr(self, "api_key_var", None)
+        try:
+            return str(var.get()).strip() if var is not None else ""
+        except Exception:
+            return ""
+
+    def _refresh_api_key_row(self) -> None:
+        """Show the API Key row only when the engine is Strata."""
+        row = getattr(self, "_row_api_key", None)
+        if row is None:
+            return
+        try:
+            if self._backend() == "strata":
+                row.pack(fill="x", padx=20, pady=4, before=self._row_check)
+            else:
+                row.pack_forget()
+        except (TypeError, AttributeError):
+            pass
+
     def _visible_clients(self) -> list:
         """The AI clients offered for the selected engine: Python App speaks Ollama's native API only."""
         if self._backend() == "strata":
@@ -1085,7 +1140,8 @@ class LauncherWindow:
                 )
             elif cmd_name == "opencode":
                 _write_opencode_config(model, proxy_url, work_dir=work_dir or "",
-                                       backend=config.backend, context=context)
+                                       backend=config.backend, context=context,
+                                       api_key=config.strata_api_key if strata else "")
                 shell_cmd = f"opencode --model {provider}/{model}" if model else "opencode"
                 subprocess.Popen(
                     ["cmd", "/c", "start", "cmd", "/k", shell_cmd],
@@ -1096,7 +1152,8 @@ class LauncherWindow:
             elif cmd_name == "__opencode_wsl__":
                 wsl_host_ip = _get_wsl_host_ip()
                 wsl_proxy_url = f"http://{wsl_host_ip}:{config.proxy_port}"
-                _write_opencode_config_wsl(model, wsl_proxy_url, config.backend, context)
+                _write_opencode_config_wsl(model, wsl_proxy_url, config.backend, context,
+                                           config.strata_api_key if strata else "")
                 # Verify WSL can reach the proxy before opening the terminal.
                 if not _wsl_can_reach_proxy(wsl_host_ip, config.proxy_port):
                     _warn_wsl_firewall(wsl_host_ip, config.proxy_port)
@@ -1211,6 +1268,8 @@ class LauncherWindow:
         name = self.client_var.get()
         cmd_name = next((c for n, c in self._clients if n == name), "")
         config.backend = self._backend()
+        if config.backend == "strata":
+            config.strata_api_key = self._api_key()
         config.inject_context_size = cmd_name == "__python_app__" and config.backend != "strata"
         model = self.model_var.get().strip()
         if model:

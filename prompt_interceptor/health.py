@@ -9,7 +9,7 @@ import httpx
 from fastapi.responses import JSONResponse
 
 from ._version import __version__
-from .config import get_config, is_strata
+from .config import get_config, is_strata, strata_auth_headers
 from .logger import TrafficLogger
 from .rules_engine import RuleEngine
 
@@ -71,7 +71,8 @@ async def get_models() -> JSONResponse:
 
     try:
         async with httpx.AsyncClient(timeout=config.health_timeout) as client:
-            response = await client.get(config.target + ("/v1/models" if strata else "/api/tags"))
+            response = await client.get(config.target + ("/v1/models" if strata else "/api/tags"),
+                                        headers=strata_auth_headers(config))
             if response.status_code == 200:
                 try:
                     if strata:
