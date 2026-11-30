@@ -252,3 +252,63 @@ def test_client_picks_model_never_for_strata(monkeypatch):
     monkeypatch.setitem(launcher._CLIENT_VERSIONS, "opencode", "2.0.29")
     assert launcher.LauncherWindow._client_picks_model("opencode") is True
     assert launcher.LauncherWindow._client_picks_model("opencode", True) is False
+
+
+# ---------------------------------------------------------------------------
+# launcher UI: engine-neutral texts and clients per engine
+# ---------------------------------------------------------------------------
+
+_CLIENTS = [("Only Proxy", "__only_proxy__"), ("Open Code (CLI)", "opencode"),
+            ("Python App (Ollama)", "__python_app__")]
+
+
+def _headless_win(cfg):
+    from tests.test_launcher import _make_headless_win
+    return _make_headless_win(cfg, clients=list(_CLIENTS))
+
+
+def test_visible_clients_hide_python_app_only_with_strata(tmp_path):
+    win, _ = _headless_win(Config(log_dir=str(tmp_path / "logs")))
+    assert [c for _, c in win._visible_clients()] == ["__only_proxy__", "opencode", "__python_app__"]
+    win.backend_var.set("Strata")
+    assert [c for _, c in win._visible_clients()] == ["__only_proxy__", "opencode"]
+
+
+def test_switching_to_strata_drops_a_selected_python_app(tmp_path):
+    win, _ = _headless_win(Config(log_dir=str(tmp_path / "logs")))
+    win.client_var.set("Python App (Ollama)")
+    win.backend_var.set("Strata")
+    win._on_backend_change()
+    assert win.client_var.get() == "Only Proxy"
+    win.backend_var.set("Ollama")
+    win._on_backend_change()
+    assert "Python App (Ollama)" in [n for n, _ in win._visible_clients()]
+
+
+def test_saved_strata_backend_starts_without_python_app(tmp_path):
+    cfg = Config(log_dir=str(tmp_path / "logs"), backend="strata")
+    win, _ = _headless_win(cfg)
+    assert win.backend_var.get() == "Strata"
+    assert "__python_app__" not in [c for _, c in win._visible_clients()]
+
+
+def test_python_app_refused_with_strata(tmp_path, monkeypatch):
+    cfg = Config(log_dir=str(tmp_path / "logs"), backend="strata")
+    win, _ = _headless_win(cfg)
+    monkeypatch.setattr(win, "_persist_ui_config", lambda: cfg)
+    win.client_var.set("Python App (Ollama)")
+    with patch("prompt_interceptor.launcher.subprocess.Popen") as popen, \
+         patch("prompt_interceptor.launcher.threading.Thread") as thread:
+        win._on_launch_client()
+    popen.assert_not_called()
+    thread.assert_not_called()
+    assert "Python App needs Ollama" in win.status_var.get()
+
+
+def test_launcher_generic_texts_do_not_name_ollama():
+    import inspect
+    from prompt_interceptor import launcher
+    src = inspect.getsource(launcher.LauncherWindow._build_ui)
+    assert '"Inference Engine Traffic Interceptor for AI Clients"' in src
+    assert 'text="Engine:"' in src
+    assert "Ollama Traffic Interceptor" not in src

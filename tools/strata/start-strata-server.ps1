@@ -7,7 +7,7 @@
   them, run START-HERE.bat --setup again.
 
   Usage (normally through strata-launcher.bat):
-    strata-launcher.bat                               -> network mode, port 8081, newest run-*.bat
+    strata-launcher.bat                               -> network mode, port 8081; asks which model if several are installed
     strata-launcher.bat -Local                        -> this PC only, no firewall change
     strata-launcher.bat -StrataDir C:\Strata -Port 8081 -Model q2_0
     strata-launcher.bat -ApiKey mysecret              -> clients must send this key
@@ -71,13 +71,30 @@ if ($Model) {
         Write-Host "run-$Model.bat not found. Installed: $(($scripts | ForEach-Object { $_.BaseName -replace '^run-','' }) -join ', ')" -ForegroundColor Red
         exit 1
     }
-} else {
+} elseif ($scripts.Count -eq 1) {
     $runBat = $scripts[0]
-    if ($scripts.Count -gt 1) {
-        Write-Host "Several models installed: $(($scripts | ForEach-Object { $_.BaseName -replace '^run-','' }) -join ', ') (using the newest; pick one with -Model)" -ForegroundColor DarkGray
+} else {
+    # Several installed models: ask which one (Enter = 1, the most recently used).
+    Write-Host "Several models are installed:" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $scripts.Count; $i++) {
+        $name = $scripts[$i].BaseName -replace '^run-', ''
+        $when = $scripts[$i].LastWriteTime.ToString("yyyy-MM-dd HH:mm")
+        Write-Host ("  {0}. {1}   (last set up {2})" -f ($i + 1), $name, $when)
+    }
+    $runBat = $null
+    while (-not $runBat) {
+        $answer = "$(Read-Host "Model number [1] (q = quit)")".Trim()
+        if ($answer -ieq "q") { exit 0 }
+        if ($answer -eq "") { $answer = "1" }
+        $n = 0
+        if ([int]::TryParse($answer, [ref]$n) -and $n -ge 1 -and $n -le $scripts.Count) {
+            $runBat = $scripts[$n - 1]
+        } else {
+            Write-Host "Type a number from 1 to $($scripts.Count)." -ForegroundColor Yellow
+        }
     }
 }
-Write-Host "Model: $($runBat.BaseName -replace '^run-','')  ($($runBat.FullName))"
+Write-Host "Using model: $($runBat.BaseName -replace '^run-','')  ($($runBat.FullName))" -ForegroundColor Green
 
 # The line that starts the server: "<python>" "<...\serve\server.py>" "--engine" "strata" "--config" "<cfg>" "--port" "N" ["--open"]
 $line = Get-Content $runBat.FullName | Where-Object { $_ -match 'server\.py' } | Select-Object -First 1
@@ -166,7 +183,7 @@ if (-not $Local) {
         foreach ($ip in $ips) {
             Write-Host "  http://${ip}:$Port" -ForegroundColor White
         }
-        Write-Host "  (PromptInterceptor launcher: Server = Strata, Host = <IP>; or config.json target = http://<IP>:$Port)" -ForegroundColor DarkGray
+        Write-Host "  (PromptInterceptor launcher: Engine = Strata, Host = <IP>; or config.json target = http://<IP>:$Port)" -ForegroundColor DarkGray
     } else {
         Write-Host "Could not detect the network IP." -ForegroundColor Red
     }

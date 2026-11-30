@@ -43,7 +43,7 @@ flowchart TD
 | `rules_engine.py` | JSONPath-based rule matching and value replacement |
 | `config.py` | Pydantic config model, load/save config.json; `backend` field with `is_strata()` / `backend_label()` |
 | `dashboard.py` | Web UI FastAPI app (port 9090), management API. Live Prompts table (rows awaiting a response tinted light blue, GPU column with GPU / GPU+CPU / CPU offload) with a split-panel message detail modal (prompt left, thinking + response right). The prompt is split into collapsible sections — System, Skills (tools named `*skill*`), Tools, Messages (one per message, tool calls included) and Options — each with a token estimate (~4 chars/token, display only; the real `prompt_tokens` is shown next to the total when available). Raw toggle shows the complete JSON log entry. |
-| `launcher.py` | tkinter desktop launcher: 3-step sequential UI (Server → Client → Dashboard), model list from Ollama `/api/tags` or Strata `/v1/models` (`_fetch_strata_models`), work-dir or Python app configuration, OpenCode provider entry (`_apply_opencode_provider`) |
+| `launcher.py` | tkinter desktop launcher: 3-step sequential UI (Engine → Client → Dashboard), model list from Ollama `/api/tags` or Strata `/v1/models` (`_fetch_strata_models`), work-dir or Python app configuration, OpenCode provider entry (`_apply_opencode_provider`) |
 | `interceptor.py` | Async pause/resume of in-flight requests |
 | `logger.py` | Traffic logging to JSON files, rotation, stats; the model's context size from Ollama `/api/ps` or Strata `/v1/models` (`get_target_model_info`, `_get_strata_model_info`) |
 | `health.py` | Health check and status endpoints |
@@ -95,11 +95,11 @@ Timeout: 30 seconds (auto-forward if no action taken).
 
 The desktop launcher (`python -m prompt_interceptor`) uses a sequential 3-step workflow — each step unlocks the next.
 
-### Step 1 — Check the server
+### Step 1 — Check the inference engine
 
 | Field / Button | Behaviour |
 |----------------|-----------|
-| **Server** | **Ollama** or **Strata** (saved as `config.backend`). Changing it relabels Step 1, clears the model list and locks Step 2 until the next check. |
+| **Engine** | The inference engine: **Ollama** or **Strata** (saved as `config.backend`). Changing it relabels Step 1 (title, host label, Check button), clears the model list, locks Step 2 until the next check and rebuilds the AI Client list (`_refresh_client_list`): **Python App (Ollama)** is hidden with Strata. |
 | **Host** | IP or hostname of the server (default: `127.0.0.1`); `host:port` for a non-default port (defaults: 11434 Ollama, 8081 Strata). |
 | **Check Ollama / Check Strata** | Connects to the server, fetches its models (Ollama `/api/tags`; Strata `/v1/models`, keeping each model's `context_length`), and unlocks Step 2. If the server is not running, start it manually (`ollama serve`, or Strata's `run-<model>.bat`) and click again. A Strata port equal to the proxy port is refused. |
 
@@ -107,7 +107,7 @@ The desktop launcher (`python -m prompt_interceptor`) uses a sequential 3-step w
 
 | Field / Button | Behaviour |
 |----------------|-----------|
-| **AI Client** | Detected at startup. Available options: **Only Proxy** (always), **Open Code (CLI)** (if `opencode` is in PATH; supported versions **1.17.4–2.x**; from 2.0 the Model selector is hidden because OpenCode lists Ollama's models itself, defined in `prompt_interceptor/client_versions.py`; out-of-range versions appear with an `[unsupported: vX.Y.Z]` label but remain selectable), **Python App (Ollama)** (always). |
+| **AI Client** | Detected at startup. Available options: **Only Proxy** (always), **Open Code (CLI)** (if `opencode` is in PATH; supported versions **1.17.4–2.x**; from 2.0 the Model selector is hidden because OpenCode lists Ollama's models itself, defined in `prompt_interceptor/client_versions.py`; out-of-range versions appear with an `[unsupported: vX.Y.Z]` label but remain selectable), **Python App (Ollama)** (only when the engine is Ollama: it speaks Ollama's native API). |
 | **Model** | Disabled until the server is ready. Populated from Ollama `GET /api/tags` (downloaded models only) or Strata `GET /v1/models`. Always shown with Strata, even for OpenCode 2.0+. |
 | **Work Dir** *(Open Code CLI)* | Working directory where the client terminal opens. |
 | **App Dir** *(Python App)* | Working directory for the Python app. |

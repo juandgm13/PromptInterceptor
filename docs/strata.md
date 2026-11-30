@@ -85,13 +85,13 @@ tools\strata\strata-launcher.bat -StrataDir C:\Strata -ApiKey KEY  :: clients mu
 ```
 
 - It runs the same command as the `run-<model>.bat` that setup wrote, with `--host` (`0.0.0.0`, or `127.0.0.1` with `-Local`) and `--port` added.
-  With several models installed it takes the newest; pick one with `-Model q2_0`.
+  With one model installed it says which one it uses; with several it lists them and asks for a number (Enter = the most recently set up). `-Model q2_0` picks one without asking.
 - In network mode it creates the Windows Firewall rule `Strata Server <port>` the first time.
   Windows asks for administrator rights only for that step; the server itself runs without them.
 - It prints the addresses to use from other PCs, and does not start a second copy when Strata already answers on the port.
 - The context and every other setting stay as setup saved them. To change them, run `START-HERE.bat --setup` again.
 
-On the other PC, in the PromptInterceptor launcher choose **Server: Strata** and enter the IP it printed as **Host**.
+On the other PC, in the PromptInterceptor launcher choose **Engine: Strata** and enter the IP it printed as **Host**.
 With `-ApiKey`, the launcher's **Check Strata** cannot list the models yet (it sends no key), so use `config.json`
 (`"backend": "strata"`, `"target": "http://<IP>:8081"`) and put the key in your client.
 
@@ -145,7 +145,7 @@ Notes and limits:
 ## Configure PromptInterceptor
 
 **Launcher** (`python -m prompt_interceptor`):
-1. In Step 1 choose **Server: Strata**.
+1. In Step 1 choose **Engine: Strata**. (**Python App** disappears from the AI Client list: it only speaks Ollama's API.)
 2. Enter the host `127.0.0.1` (port 8081 is implied) or `127.0.0.1:PORT`, and click **Check Strata**.
 3. Pick the model and launch OpenCode.
 

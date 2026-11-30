@@ -309,7 +309,7 @@ Out-Line "  If the MTP layer is missing (Strata-data\mtp), add --mtp off (it wor
 Section "Check and connect PromptInterceptor"
 Out-Line "  curl http://127.0.0.1:$Port/health"
 Out-Line "  curl http://127.0.0.1:$Port/v1/models"
-Out-Line "  PromptInterceptor: in the launcher choose Server 'Strata' with host 127.0.0.1:$Port"
+Out-Line "  PromptInterceptor: in the launcher choose Engine 'Strata' with host 127.0.0.1:$Port"
 Out-Line "  (or in prompt_interceptor\config.json: `"backend`": `"strata`", `"target`": `"http://127.0.0.1:$Port`")."
 
 Out-Line ""

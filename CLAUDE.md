@@ -16,7 +16,7 @@ Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 
 ### `prompt_interceptor/launcher.py`
 - tkinter desktop launcher
-- Server (Ollama / Strata) / client / context-size selection (model selector hidden for OpenCode 2.0+, which lists Ollama's models itself)
+- Engine (Ollama / Strata) / client / context-size selection (model selector hidden for OpenCode 2.0+ with Ollama, which lists its models itself; Python App hidden with Strata)
 - Starts Ollama with OLLAMA_NUM_CTX env var
 - Launches AI client terminal
 - Starts proxy + opens dashboard in browser

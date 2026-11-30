@@ -32,7 +32,7 @@ _DEFAULT_OLLAMA_PORT = 11434
 
 def _parse_ollama_host(text: str, default_port: int = _DEFAULT_OLLAMA_PORT) -> tuple:
     """
-    Normalise whatever the user typed in the "Ollama Host" field.
+    Normalise whatever the user typed in the engine's "Host" field (Ollama or Strata).
 
     Accepts "192.168.1.50", "192.168.1.50:11434", "http://192.168.1.50:11434"
     and "my-server.local". Returns (target_url, hostname), where target_url
@@ -534,6 +534,7 @@ class LauncherWindow:
         self.model_var.set("")
         self._strata_contexts = {}
         self._set_step2_enabled(False)
+        self._refresh_client_list()
         self.status_var.set(f"{label} selected — click Check {label}.")
 
     def _set_icon(self) -> None:
@@ -624,7 +625,7 @@ class LauncherWindow:
 
         # ── Header ──
         ttk.Label(self.root, text="PromptInterceptor", style="Header.TLabel").pack(pady=(20, 2))
-        ttk.Label(self.root, text="Ollama Traffic Interceptor for AI Clients",
+        ttk.Label(self.root, text="Inference Engine Traffic Interceptor for AI Clients",
                   font=("Segoe UI", 9)).pack(pady=(0, 2))
         ttk.Label(self.root, text=f"v{__version__}", style="Section.TLabel").pack(pady=(0, 6))
 
@@ -638,14 +639,14 @@ class LauncherWindow:
         backend = config.backend if config.backend in BACKEND_LABELS else "ollama"
         label = BACKEND_LABELS[backend]
 
-        # ── Step 1: Check the server (Ollama or Strata) ──
+        # ── Step 1: Check the inference engine (Ollama or Strata) ──
         self._step1_title_var = tk.StringVar(value=f"── Step 1: Check {label} ──")
         ttk.Label(self.root, textvariable=self._step1_title_var, style="Section.TLabel").pack(pady=(6, 0))
 
-        # Server row: what runs at the host (Strata: OpenAI-compatible, context fixed at its start).
+        # Engine row: what runs at the host (Strata: OpenAI-compatible, context fixed at its start).
         row_backend = ttk.Frame(self.root)
         row_backend.pack(fill="x", **pad)
-        ttk.Label(row_backend, text="Server:", width=14, anchor="w").pack(side="left")
+        ttk.Label(row_backend, text="Engine:", width=14, anchor="w").pack(side="left")
         self.backend_var = tk.StringVar(value=label)
         self._backend_cb = ttk.Combobox(row_backend, textvariable=self.backend_var,
                                          values=[BACKEND_LABELS["ollama"], BACKEND_LABELS["strata"]],
@@ -801,8 +802,8 @@ class LauncherWindow:
         ttk.Button(self._exit_block, text="Exit", style="Exit.TButton",
                    command=self.root.destroy).pack()
 
-        # Show correct conditional rows for initial client selection
-        self._refresh_client_rows()
+        # Show the clients for the saved engine and the rows for the initial selection
+        self._refresh_client_list()
 
     # ── Step 1: Ollama ──
 
@@ -918,7 +919,10 @@ class LauncherWindow:
             self.model_var.set(initial)
             self.status_var.set(f"{self._backend_label()} ready — {len(models)} model(s) available.")
         else:
-            self.status_var.set("Ollama found (no models — pull one with 'ollama pull <model>').")
+            if self._backend() == "strata":
+                self.status_var.set("Strata answered but serves no model — check its window.")
+            else:
+                self.status_var.set("Ollama found (no models — pull one with 'ollama pull <model>').")
         self._set_step2_enabled(True)
 
     # ── Step 2: Client ──
@@ -1003,6 +1007,24 @@ class LauncherWindow:
         # Only the native CLI: the detected version says nothing about a WSL install.
         return cmd_name == "opencode" and _opencode_auto_models(_CLIENT_VERSIONS.get("opencode"))
 
+    def _visible_clients(self) -> list:
+        """The AI clients offered for the selected engine: Python App speaks Ollama's native API only."""
+        if self._backend() == "strata":
+            return [(n, c) for n, c in self._clients if c != "__python_app__"]
+        return list(self._clients)
+
+    def _refresh_client_list(self) -> None:
+        """Rebuild the AI Client list for the selected engine; fall back to the first client if the choice is gone."""
+        visible = self._visible_clients()
+        names = [n for n, _ in visible]
+        try:
+            self._client_cb["values"] = names
+        except (TypeError, AttributeError):
+            pass
+        if names and self.client_var.get() not in names:
+            self.client_var.set(names[0])
+        self._refresh_client_rows()
+
     def _on_client_change(self, event=None) -> None:
         self._refresh_client_rows()
 
@@ -1028,6 +1050,9 @@ class LauncherWindow:
         work_dir = self.work_dir_var.get().strip() or None
         # Hidden model row (OpenCode 2.0+): let the client choose among Ollama's models.
         strata = config.backend == "strata"
+        if strata and cmd_name == "__python_app__":
+            self.status_var.set("Python App needs Ollama: it speaks Ollama's native API, which Strata does not serve.")
+            return
         model = "" if self._client_picks_model(cmd_name, strata) else self.model_var.get().strip()
         provider = "strata" if strata else "ollama"
         context = (getattr(self, "_strata_contexts", None) or {}).get(model, 0) if strata else 0
@@ -1168,7 +1193,7 @@ class LauncherWindow:
         Write the current UI selections to config.json.
 
         Must run before the proxy starts: the proxy re-reads config.json on every
-        request, so a target validated by "Check Ollama" that is never persisted
+        request, so a target validated by "Check Ollama/Strata" that is never persisted
         leaves it forwarding to the stale value (usually localhost).
 
         Returns the saved Config, or None if the form is invalid (the reason is

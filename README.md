@@ -26,10 +26,10 @@ It works the same in front of [Ollama](https://ollama.com) or [Strata](https://g
 - **Windows bash mode** — automatically detects Windows and wraps LLM-generated Bash commands as `bash -c "..."`, so they run via Git Bash or WSL without any configuration
 - **Only Proxy mode** — launch just the proxy and point any client at it manually
 - **Open Code support** — auto-configures `~/.config/opencode/opencode.json` to point at the proxy
-- **Strata backend** — pick **Ollama** or **Strata** in the launcher. With Strata the context size is read from its `/v1/models`, no `num_ctx` is injected, and OpenCode gets a `strata` provider with the model's context limits. `tools\strata\strata-check.bat` checks a Windows PC, suggests a Strata model for its RAM and GPU and prints the setup command ([docs/strata.md](docs/strata.md))
+- **Strata backend** — pick the inference engine, **Ollama** or **Strata**, in the launcher. With Strata the context size is read from its `/v1/models`, no `num_ctx` is injected, and OpenCode gets a `strata` provider with the model's context limits. `tools\strata\strata-check.bat` checks a Windows PC, suggests a Strata model for its RAM and GPU and prints the setup command ([docs/strata.md](docs/strata.md))
 - **Python app support** — connect any Python app that uses Ollama by setting its host env var
 - **Full traffic logging** — all requests and responses saved as JSON files with rotation
-- **Desktop launcher** — guided tkinter window (Check server → Client → Dashboard)
+- **Desktop launcher** — guided tkinter window (Check engine → Client → Dashboard)
 - **Streaming support** — transparent proxying of NDJSON streaming responses
 
 ## Installation
@@ -54,11 +54,11 @@ The launcher guides you through three steps. Each step unlocks the next.
 
 ---
 
-### Step 1 — Check the server
+### Step 1 — Check the inference engine
 
 | Field / Button | Description |
 |---|---|
-| **Server** | **Ollama** _(default)_ or **Strata**. The default port follows it: 11434 for Ollama, 8081 for Strata. |
+| **Engine** | The inference engine: **Ollama** _(default)_ or **Strata**. The default port follows it: 11434 for Ollama, 8081 for Strata. The Step 1 title, the host label and the Check button name the selected engine. |
 | **Host** | IP or hostname of the server (default: `127.0.0.1`), or `host:port` for another port. |
 | **Check Ollama / Check Strata** | Connects to the server, fetches its models (Ollama: `/api/tags`; Strata: `/v1/models`, with each model's context size), and unlocks Step 2. The server must already be running (`ollama serve`, or Strata's `run-<model>.bat`). With Strata the check refuses a port equal to the proxy port: Strata's own default is 8080, so start it with `--port 8081`. |
 
@@ -72,7 +72,7 @@ If the check fails, start the server manually and click **Check** again.
 |---|---|
 | **Only Proxy** _(default)_ | Starts the proxy without launching any client. Point your own tool at `http://localhost:8080`. |
 | **Open Code (CLI)** | Auto-configures opencode to use the proxy and opens a terminal. Supported versions: **1.17.4–2.x** (defined in `prompt_interceptor/client_versions.py`). From 2.0 on OpenCode lists Ollama's models itself, so the launcher hides the Model selector and launches it without `--model`. With Strata the model is always pinned: the launcher writes a `strata` provider (with `limit.context`, `limit.input` and `limit.output` from Strata's `/v1/models`) and opens `opencode --model strata/<id>`. If an incompatible version is detected the entry shows `[unsupported: vX.Y.Z]` but can still be selected. |
-| **Python App (Ollama)** | Launches a Python app with the Ollama host env var set to the proxy URL. It speaks Ollama's native API, so it does not work with Strata. |
+| **Python App (Ollama)** | Launches a Python app with the Ollama host env var set to the proxy URL. It speaks Ollama's native API, so it is hidden when **Engine** is Strata. |
 
 | Field | Description |
 |---|---|
@@ -160,7 +160,7 @@ See [docs/strata.md](docs/strata.md) for which model fits your PC, the measured 
 1. On Windows, run `tools\strata\strata-check.bat C:\Strata`: it checks the PC, suggests a model for its RAM and GPU, and prints the command
 2. Start Strata on port 8081, for example: `START-HERE.bat --family qwen --model Q2_0 --context 131072 --port 8081`. Later, `tools\strata\strata-launcher.bat` starts it again, also for other PCs on your network (it opens the firewall port)
 3. Run `python -m prompt_interceptor`
-4. Step 1: choose **Server: Strata**, host `127.0.0.1` → click **Check Strata**
+4. Step 1: choose **Engine: Strata**, host `127.0.0.1` → click **Check Strata**
 5. Step 2: select **Open Code (CLI)**, pick the model and a work directory → click **Launch Client**
 6. Step 3: click **Open Dashboard**. The context % in the dashboard uses the context Strata reports; the GPU column stays empty (Strata has no `/api/ps`).
 
