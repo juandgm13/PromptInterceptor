@@ -31,10 +31,17 @@ They are prompt reading / output, in tokens per second, ±20 %. They are a refer
 
 | Your PC | Suggestion |
 |---|---|
+| 120 GB of RAM or more | `--family unsloth --model UD-Q5_K_XL` (all ~108 GB of experts in RAM, 94.6% same top token as Q8_0); `--family qwen --model IQ3_S` if you prefer speed |
+| 100 GB of RAM or more | `--family unsloth --model UD-Q4_K_XL` (~88 GB, 93.1%); or `qwen` IQ3_S |
+| 64 GB of RAM or more | `--family qwen --model IQ3_S` (ISTA-DASLab's best pack, 87.7%); Q2_0 for the most speed |
 | 48 GB of RAM or more | `--family qwen --model Q2_0`; IQ2_XS with 56 GB or more |
 | 32 GB of RAM + a 24 GB GPU | `--family inkling-2-mini --model SQ-20`, or Q2_0 with `--low-ram on` (reads from the SSD, slower) |
 | 16 GB GPU | `inkling-2-mini` SQ-15 |
 | 12 GB GPU | `inkling-2-mini` SQ-10 |
+
+Quality is the share of tokens where the pack picks the same most likely token as Q8_0, from Strata's `docs/QUANTS.md`.
+More bits are slower: on a Radeon AI PRO R9700, IQ3_S writes about 75-95 tok/s, UD-Q4_K_XL 63-88 and UD-Q5_K_XL 57-83.
+UD-Q6_K_XL (~118 GB) gives the same quality as Q5 and leaves too little for the OS on 128 GB.
 
 To find out what suits your PC, run **`tools\strata\strata-check.bat`**. It installs nothing:
 - it checks the requirements;

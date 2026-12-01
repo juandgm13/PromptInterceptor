@@ -152,7 +152,28 @@ function Find-StrataDir {
 
 function Get-Suggestion([double]$ram, [double]$vram) {
     # Strata's docs/MODELS.md: Qwen3.8-Flash-Next needs RAM >= experts + ~10 GB
-    # (Q2_0 34 GB, IQ2_XS 35.5 GB); Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
+    # (Q2_0 34 GB, IQ2_XS 35.5 GB, IQ3_S 50 GB); Unsloth's packs keep every expert in RAM with 16 GB to spare
+    # (UD-Q4_K_XL ~88 GB, UD-Q5_K_XL ~108 GB, UD-Q6_K_XL ~118 GB: same quality as Q5, too tight on 128 GB).
+    # Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
+    $iq3s = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "ISTA-DASLab's best pack (matches the full model on the published tests), faster than Unsloth's" }
+    if ($ram -ge 120) {
+        return @{
+            Main = @{ Family = "unsloth"; Model = "UD-Q5_K_XL"; Extra = ""; Why = "Unsloth 5-bit, close to Q8_0 (94.6% same top token); all experts (~108 GB) in RAM" }
+            Alt = $iq3s; Disk = 160
+        }
+    }
+    if ($ram -ge 100) {
+        return @{
+            Main = @{ Family = "unsloth"; Model = "UD-Q4_K_XL"; Extra = ""; Why = "Unsloth 4-bit (93.1% same top token as Q8_0); all experts (~88 GB) in RAM" }
+            Alt = $iq3s; Disk = 115
+        }
+    }
+    if ($ram -ge 64) {
+        return @{
+            Main = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "Qwen3.8-Flash-Next, ISTA-DASLab's best pack (matches the full model on the published tests); 50 GB of experts in RAM" }
+            Alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "the fastest pack, lower quality (34 GB of experts)" }; Disk = 85
+        }
+    }
     if ($ram -ge 48) {
         $alt = $null
         if ($ram -ge 56) { $alt = @{ Family = "qwen"; Model = "IQ2_XS"; Extra = ""; Why = "a bit more quality, a bit less speed (35.5 GB of experts in RAM)" } }
@@ -172,7 +193,7 @@ function Get-Suggestion([double]$ram, [double]$vram) {
 
 function Format-Cmd($s, [string]$dataDir, [switch]$offline) {
     $ctx = ""
-    if ($s.Family -eq "qwen") { $ctx = " --context $Context" }
+    if ($s.Family -in @("qwen", "unsloth")) { $ctx = " --context $Context" }
     $extra = ""; if ($s.Extra) { $extra = " " + $s.Extra }
     $start = $(if ($offline) { "--setup " } else { "" })
     return "START-HERE.bat $start--family $($s.Family) --model $($s.Model)$ctx$extra --port $Port --data-dir `"$dataDir`""
@@ -267,7 +288,13 @@ if ($IsWin -and $drive) {
 Section "Suggested model (RAM $ram GB, VRAM $vram GB)"
 Out-Line ("  -> " + $sugg.Main.Family + " " + $sugg.Main.Model + ": " + $sugg.Main.Why) "White"
 if ($sugg.Alt) { Out-Line ("     alternative: " + $sugg.Alt.Family + " " + $sugg.Alt.Model + " " + $sugg.Alt.Extra + ": " + $sugg.Alt.Why) }
-if ($sugg.Main.Family -eq "qwen") {
+if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
+    Out-Line "  Reference measured by Strata on a Radeon AI PRO R9700 32 GB, all experts in RAM (output tok/s: story / code;"
+    Out-Line "  another card, not a guarantee):"
+    Out-Line "      IQ3_S        75 / 95     (same top token as Q8_0: 87.7%)"
+    Out-Line "      UD-Q4_K_XL   63 / 88     (93.1%)"
+    Out-Line "      UD-Q5_K_XL   57-60 / 81-83   (94.6%)"
+} elseif ($sugg.Main.Family -eq "qwen") {
     Out-Line "  Reference measured by Strata on an RTX 3090 24 GB (prompt / output, tok/s, +-20%, not a guarantee):"
     Out-Line "      Q2_0     32K ~521/~130   128K ~495/~100   262K ~453/~85"
     Out-Line "      IQ2_XS   32K ~451/~103   128K ~430/~85    262K ~398/~78"
@@ -279,6 +306,7 @@ if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: check in 
 Section "Command (with internet)"
 Out-Line "  cd /d `"$repo`""
 Out-Line ("  " + (Format-Cmd $sugg.Main $DataDir))
+if ($sugg.Alt) { Out-Line ("  alternative: " + (Format-Cmd $sugg.Alt $DataDir)) }
 Out-Line "  START-HERE.bat downloads Python (if missing), the packages, the engine and the model (~$($sugg.Disk) GB) and starts it."
 Out-Line "  To start it again later: the run-*.bat it leaves in the folder, or START-HERE.bat without arguments."
 
