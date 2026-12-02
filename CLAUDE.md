@@ -159,4 +159,5 @@ Edit `prompt_interceptor/config.json`:
 - `docs/strata.md` - Using Strata (from source, Windows, also offline) as the backend
 - `tools/strata/strata-check.bat` - Windows check: requirements, suggested Strata model for the detected RAM/GPU, START-HERE.bat command
 - `tools/strata/strata-launcher.bat` - Starts an installed Strata model again (local or LAN with `--host 0.0.0.0`), creating the firewall rule
+- `tools/strata/strata-pack-python.bat` - Offline install (recommended): bundles the Python Strata uses into `terminal\python` (START-HERE.bat's bundled runtime), so the offline PC needs no Python
 - `tools/strata/strata-fix-venv.bat` - Offline install: points a copied Strata `terminal\.venv` (`pyvenv.cfg`) at this PC's Python 3.12 (another Windows user name)

@@ -152,28 +152,28 @@ cd /d C:\Strata
 START-HERE.bat --family qwen --model Q2_0 --context 131072 --data-dir E:\Strata-data --no-start --yes
 ```
 
-Also copy to the disk:
-- the `python-3.12.x-amd64.exe` installer, the **same 3.12 version** as on this PC;
-- the whole `C:\Strata` folder. The engine is inside it (`terminal\engine`), and so is the Python environment (`terminal\.venv`) with every
-  package setup installed, NVIDIA's CUDA libraries included. Do not delete it: it cannot be rebuilt without internet;
+Then bundle Python into the Strata folder, from PromptInterceptor:
+
+```bat
+tools\strata\strata-pack-python.bat -StrataDir C:\Strata
+```
+
+It builds `C:\Strata\terminal\python` from this PC's Python plus every package setup installed in `terminal\.venv` (NVIDIA's CUDA
+libraries included), copies setup's "already installed" stamp, and checks that the bundled Python starts. About 1 GB.
+Strata's `START-HERE.bat` uses `terminal\python\python.exe` before `.venv` when it exists, so **the offline PC needs no Python at all**:
+not the same version, not the same folder, not the same Windows user name.
+On this PC, `START-HERE.bat` now uses the bundled Python too (same packages). Delete `terminal\python` to go back to `.venv`, and run the
+script again with `-Force` after a Strata update.
+
+Copy to the disk:
+- the whole `C:\Strata` folder: the engine (`terminal\engine`) and the bundled Python (`terminal\python`) are inside it;
 - the **NVIDIA driver 580.65 or newer** installer for the GPU of the offline PC.
 
 **On the PC without internet:**
 
-1. Install the NVIDIA driver and Python 3.12 (any folder).
+1. Install the NVIDIA driver.
 2. Copy the folder to `C:\Strata` and connect the disk as `E:`.
-3. **Point the copied Python environment at this PC's Python.** `terminal\.venv\pyvenv.cfg` names the folder of the Python it was made with
-   (`home = C:\Users\<user>\AppData\Local\Programs\Python\Python312`). With another Windows user name on this PC, that folder does
-   not exist and `START-HERE.bat` finds no Python. Run once, from PromptInterceptor:
-
-   ```bat
-   tools\strata\strata-fix-venv.bat -StrataDir C:\Strata
-   ```
-
-   It finds the local Python 3.12, backs up `pyvenv.cfg` to `pyvenv.cfg.bak`, rewrites its `home`, `executable` and `command` lines, and
-   checks that the environment starts. Add `-Python "C:\path\to\python.exe"` to choose the Python yourself.
-   By hand: edit those three lines of `pyvenv.cfg` with the folder of your Python 3.12.
-   Tip: installing Python "for all users" at the same path on both PCs (for example `C:\Program Files\Python312`) avoids this step.
+3. Nothing to install for Python. (Without the bundled Python, see [Alternative: Python installed on the offline PC](#alternative-python-installed-on-the-offline-pc).)
 4. In `cmd`:
 
    ```bat
@@ -197,6 +197,20 @@ Notes and limits:
 - If you already have the model's GGUF files in another folder, `--gguf-dir FOLDER` uses them: it checks their SHA-256 and downloads nothing.
 - Strata has not tested this procedure on a PC without a network; it is built from its options (`--no-start`, `--setup`, `--gguf-dir`, the offline policy).
   If a step fails, the `START-HERE.bat` message says what it tried to download.
+
+### Alternative: Python installed on the offline PC
+
+If you skipped `strata-pack-python.bat`, the copied `terminal\.venv` needs a Python of the **same minor version** (3.12) on the offline PC.
+`terminal\.venv\pyvenv.cfg` names the folder of the Python it was made with (`home = C:\Users\<user>\AppData\Local\Programs\Python\Python312`).
+With another Windows user name, that folder does not exist and `START-HERE.bat` finds no Python. Install Python 3.12 (any folder) and run once:
+
+```bat
+tools\strata\strata-fix-venv.bat -StrataDir C:\Strata
+```
+
+It finds the local Python 3.12, backs up `pyvenv.cfg` to `pyvenv.cfg.bak`, rewrites its `home`, `executable` and `command` lines, and checks
+that the environment starts. Add `-Python "C:\path\to\python.exe"` to choose the Python yourself. By hand: edit those three lines.
+Do not delete `.venv` to rebuild it: setup also installed NVIDIA's CUDA libraries there, and they cannot be downloaded offline.
 
 ## Configure PromptInterceptor and OpenCode
 
