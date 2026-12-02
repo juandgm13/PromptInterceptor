@@ -150,23 +150,34 @@ so you prepare it on a PC that has a connection and copy it over.
 ```bat
 cd /d C:\Strata
 START-HERE.bat --family qwen --model Q2_0 --context 131072 --data-dir E:\Strata-data --no-start --yes
-terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels
 ```
 
 Also copy to the disk:
-- the `python-3.12.x-amd64.exe` installer;
-- the whole `C:\Strata` folder (the engine is inside it, in `terminal\engine`);
+- the `python-3.12.x-amd64.exe` installer, the **same 3.12 version** as on this PC;
+- the whole `C:\Strata` folder. The engine is inside it (`terminal\engine`), and so is the Python environment (`terminal\.venv`) with every
+  package setup installed, NVIDIA's CUDA libraries included. Do not delete it: it cannot be rebuilt without internet;
 - the **NVIDIA driver 580.65 or newer** installer for the GPU of the offline PC.
 
 **On the PC without internet:**
 
-1. Install the NVIDIA driver and Python 3.12. Install Python in the **same path** as on the other PC (the `.venv` stores absolute paths).
+1. Install the NVIDIA driver and Python 3.12 (any folder).
 2. Copy the folder to `C:\Strata` and connect the disk as `E:`.
-3. In `cmd`:
+3. **Point the copied Python environment at this PC's Python.** `terminal\.venv\pyvenv.cfg` names the folder of the Python it was made with
+   (`home = C:\Users\<user>\AppData\Local\Programs\Python\Python312`). With another Windows user name on this PC, that folder does
+   not exist and `START-HERE.bat` finds no Python. Run once, from PromptInterceptor:
+
+   ```bat
+   tools\strata\strata-fix-venv.bat -StrataDir C:\Strata
+   ```
+
+   It finds the local Python 3.12, backs up `pyvenv.cfg` to `pyvenv.cfg.bak`, rewrites its `home`, `executable` and `command` lines, and
+   checks that the environment starts. Add `-Python "C:\path\to\python.exe"` to choose the Python yourself.
+   By hand: edit those three lines of `pyvenv.cfg` with the folder of your Python 3.12.
+   Tip: installing Python "for all users" at the same path on both PCs (for example `C:\Program Files\Python312`) avoids this step.
+4. In `cmd`:
 
    ```bat
    set PIP_NO_INDEX=1
-   set PIP_FIND_LINKS=E:\wheels
    set HF_HUB_OFFLINE=1
    set STRATA_OFFLINE=1
    cd /d C:\Strata
