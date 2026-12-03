@@ -16,7 +16,7 @@ param(
     [string]$DataDir = "",
     [int]$Port = 8081,
     [int]$ProxyPort = 8080,
-    [int]$Context = 131072,
+    [int]$Context = 0,          # 0 = automatic: 131072, or 65536 on an 8-15 GB card
     [switch]$Save,
     [double]$FakeRamGB = -1,
     [double]$FakeVramGB = -1,
@@ -270,6 +270,13 @@ if ($repo) { Ok "START-HERE.bat found in $repo" }
 else { Warn "START-HERE.bat not found. Clone with: git clone https://github.com/Niko1221/Strata.git C:\Strata  (or pass the folder as the first argument)" ; $repo = "C:\Strata" }
 
 $sugg = Get-Suggestion $ram $vram
+# Strata needs a supported GPU: NVIDIA RTX 20-50 or a supported Radeon (Intel Arc is Linux-only).
+$hasGpu = @($gpus | Where-Object { $_.Vendor -in @("NVIDIA", "AMD") }).Count -gt 0
+$vramKnown = $vram -gt 0
+# Context for the printed commands: -Context wins; otherwise 64K on an 8-15 GB card leaves it more room for experts.
+if ($Context -le 0) {
+    $Context = $(if ($vramKnown -and $vram -lt 15) { 65536 } else { 131072 })
+}
 if (-not $DataDir) {
     $DataDir = Join-Path (Split-Path $repo -Parent) "Strata-data"
 }
@@ -286,6 +293,10 @@ if ($IsWin -and $drive) {
 # ---------------------------------------------------------------- suggestion
 
 Section "Suggested model (RAM $ram GB, VRAM $vram GB)"
+if (-not $hasGpu) {
+    Miss "Strata needs a supported GPU (NVIDIA RTX 20-50 or a supported Radeon). No suggestion without one."
+    Out-Line "  Install the GPU driver (nvidia-smi must work) and run this check again."
+} else {
 Out-Line ("  -> " + $sugg.Main.Family + " " + $sugg.Main.Model + ": " + $sugg.Main.Why) "White"
 if ($sugg.Alt) { Out-Line ("     alternative: " + $sugg.Alt.Family + " " + $sugg.Alt.Model + " " + $sugg.Alt.Extra + ": " + $sugg.Alt.Why) }
 if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
@@ -301,8 +312,25 @@ if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
 }
 if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: check in Strata's guides that your card and this model are supported" }
 
+# RAM decides which pack fits (the experts live in RAM); VRAM decides speed (the card caches the busiest experts).
+if ($sugg.Main.Family -in @("qwen", "unsloth")) {
+    if (-not $vramKnown) {
+        Info "GPU memory unknown (no nvidia-smi): VRAM decides the speed. AMD: see Strata's docs/AMD_HIP.md."
+    } elseif ($vram -ge 23) {
+        Ok "GPU $vram GB: as the cards these speeds were measured on (24 GB); pictures are read on the GPU."
+    } elseif ($vram -ge 15) {
+        Info "GPU $vram GB: works, slower (Q2_0 at 128K: ~62 tok/s on an RTX 5060 Ti 16 GB vs ~100 on a 24 GB RTX 3090); pictures on the CPU."
+    } elseif ($vram -ge 7.5) {
+        Warn "GPU $vram GB: works (Strata ran it on 8 GB cards), noticeably slower. The commands use --context $Context to leave the card more room for experts."
+    } else {
+        Warn "GPU $vram GB: below what Strata measured for this model (8 GB). Prefer Inkling-2-Mini SQ-10: --family inkling-2-mini --model SQ-10"
+    }
+}
+}
+
 # ---------------------------------------------------------------- commands
 
+if ($hasGpu) {
 Section "Command (with internet)"
 Out-Line "  cd /d `"$repo`""
 Out-Line ("  " + (Format-Cmd $sugg.Main $DataDir))
@@ -336,6 +364,7 @@ Out-Line "  A different GPU on each PC (e.g. RTX 3090 -> RTX 4090): the same eng
 Out-Line "  You only need to build it (--build, with Visual Studio 2022 C++ and the CUDA toolkit) if you switch"
 Out-Line "  vendor (NVIDIA/AMD) or your GPU is older than the RTX 20 series."
 Out-Line "  If the MTP layer is missing (Strata-data\mtp), add --mtp off (it works, a little slower)."
+}
 
 Section "Check and connect PromptInterceptor"
 Out-Line "  curl http://127.0.0.1:$Port/health"
