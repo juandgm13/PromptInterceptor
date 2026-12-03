@@ -16,7 +16,7 @@ param(
     [string]$DataDir = "",
     [int]$Port = 8081,
     [int]$ProxyPort = 8080,
-    [int]$Context = 131072,
+    [int]$Context = 0,          # 0 = automatic: 131072, or 65536 on an 8-15 GB card
     [switch]$Save,
     [double]$FakeRamGB = -1,
     [double]$FakeVramGB = -1,
@@ -152,7 +152,28 @@ function Find-StrataDir {
 
 function Get-Suggestion([double]$ram, [double]$vram) {
     # Strata's docs/MODELS.md: Qwen3.8-Flash-Next needs RAM >= experts + ~10 GB
-    # (Q2_0 34 GB, IQ2_XS 35.5 GB); Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
+    # (Q2_0 34 GB, IQ2_XS 35.5 GB, IQ3_S 50 GB); Unsloth's packs keep every expert in RAM with 16 GB to spare
+    # (UD-Q4_K_XL ~88 GB, UD-Q5_K_XL ~108 GB, UD-Q6_K_XL ~118 GB: same quality as Q5, too tight on 128 GB).
+    # Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
+    $iq3s = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "ISTA-DASLab's best pack (matches the full model on the published tests), faster than Unsloth's" }
+    if ($ram -ge 120) {
+        return @{
+            Main = @{ Family = "unsloth"; Model = "UD-Q5_K_XL"; Extra = ""; Why = "Unsloth 5-bit, close to Q8_0 (94.6% same top token); all experts (~108 GB) in RAM" }
+            Alt = $iq3s; Disk = 160
+        }
+    }
+    if ($ram -ge 100) {
+        return @{
+            Main = @{ Family = "unsloth"; Model = "UD-Q4_K_XL"; Extra = ""; Why = "Unsloth 4-bit (93.1% same top token as Q8_0); all experts (~88 GB) in RAM" }
+            Alt = $iq3s; Disk = 115
+        }
+    }
+    if ($ram -ge 64) {
+        return @{
+            Main = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "Qwen3.8-Flash-Next, ISTA-DASLab's best pack (matches the full model on the published tests); 50 GB of experts in RAM" }
+            Alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "the fastest pack, lower quality (34 GB of experts)" }; Disk = 85
+        }
+    }
     if ($ram -ge 48) {
         $alt = $null
         if ($ram -ge 56) { $alt = @{ Family = "qwen"; Model = "IQ2_XS"; Extra = ""; Why = "a bit more quality, a bit less speed (35.5 GB of experts in RAM)" } }
@@ -172,7 +193,7 @@ function Get-Suggestion([double]$ram, [double]$vram) {
 
 function Format-Cmd($s, [string]$dataDir, [switch]$offline) {
     $ctx = ""
-    if ($s.Family -eq "qwen") { $ctx = " --context $Context" }
+    if ($s.Family -in @("qwen", "unsloth")) { $ctx = " --context $Context" }
     $extra = ""; if ($s.Extra) { $extra = " " + $s.Extra }
     $start = $(if ($offline) { "--setup " } else { "" })
     return "START-HERE.bat $start--family $($s.Family) --model $($s.Model)$ctx$extra --port $Port --data-dir `"$dataDir`""
@@ -249,6 +270,13 @@ if ($repo) { Ok "START-HERE.bat found in $repo" }
 else { Warn "START-HERE.bat not found. Clone with: git clone https://github.com/Niko1221/Strata.git C:\Strata  (or pass the folder as the first argument)" ; $repo = "C:\Strata" }
 
 $sugg = Get-Suggestion $ram $vram
+# Strata needs a supported GPU: NVIDIA RTX 20-50 or a supported Radeon (Intel Arc is Linux-only).
+$hasGpu = @($gpus | Where-Object { $_.Vendor -in @("NVIDIA", "AMD") }).Count -gt 0
+$vramKnown = $vram -gt 0
+# Context for the printed commands: -Context wins; otherwise 64K on an 8-15 GB card leaves it more room for experts.
+if ($Context -le 0) {
+    $Context = $(if ($vramKnown -and $vram -lt 15) { 65536 } else { 131072 })
+}
 if (-not $DataDir) {
     $DataDir = Join-Path (Split-Path $repo -Parent) "Strata-data"
 }
@@ -265,20 +293,48 @@ if ($IsWin -and $drive) {
 # ---------------------------------------------------------------- suggestion
 
 Section "Suggested model (RAM $ram GB, VRAM $vram GB)"
+if (-not $hasGpu) {
+    Miss "Strata needs a supported GPU (NVIDIA RTX 20-50 or a supported Radeon). No suggestion without one."
+    Out-Line "  Install the GPU driver (nvidia-smi must work) and run this check again."
+} else {
 Out-Line ("  -> " + $sugg.Main.Family + " " + $sugg.Main.Model + ": " + $sugg.Main.Why) "White"
 if ($sugg.Alt) { Out-Line ("     alternative: " + $sugg.Alt.Family + " " + $sugg.Alt.Model + " " + $sugg.Alt.Extra + ": " + $sugg.Alt.Why) }
-if ($sugg.Main.Family -eq "qwen") {
+if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
+    Out-Line "  Reference measured by Strata on a Radeon AI PRO R9700 32 GB, all experts in RAM (output tok/s: story / code;"
+    Out-Line "  another card, not a guarantee):"
+    Out-Line "      IQ3_S        75 / 95     (same top token as Q8_0: 87.7%)"
+    Out-Line "      UD-Q4_K_XL   63 / 88     (93.1%)"
+    Out-Line "      UD-Q5_K_XL   57-60 / 81-83   (94.6%)"
+} elseif ($sugg.Main.Family -eq "qwen") {
     Out-Line "  Reference measured by Strata on an RTX 3090 24 GB (prompt / output, tok/s, +-20%, not a guarantee):"
     Out-Line "      Q2_0     32K ~521/~130   128K ~495/~100   262K ~453/~85"
     Out-Line "      IQ2_XS   32K ~451/~103   128K ~430/~85    262K ~398/~78"
 }
 if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: check in Strata's guides that your card and this model are supported" }
 
+# RAM decides which pack fits (the experts live in RAM); VRAM decides speed (the card caches the busiest experts).
+if ($sugg.Main.Family -in @("qwen", "unsloth")) {
+    if (-not $vramKnown) {
+        Info "GPU memory unknown (no nvidia-smi): VRAM decides the speed. AMD: see Strata's docs/AMD_HIP.md."
+    } elseif ($vram -ge 23) {
+        Ok "GPU $vram GB: as the cards these speeds were measured on (24 GB); pictures are read on the GPU."
+    } elseif ($vram -ge 15) {
+        Info "GPU $vram GB: works, slower (Q2_0 at 128K: ~62 tok/s on an RTX 5060 Ti 16 GB vs ~100 on a 24 GB RTX 3090); pictures on the CPU."
+    } elseif ($vram -ge 7.5) {
+        Warn "GPU $vram GB: works (Strata ran it on 8 GB cards), noticeably slower. The commands use --context $Context to leave the card more room for experts."
+    } else {
+        Warn "GPU $vram GB: below what Strata measured for this model (8 GB). Prefer Inkling-2-Mini SQ-10: --family inkling-2-mini --model SQ-10"
+    }
+}
+}
+
 # ---------------------------------------------------------------- commands
 
+if ($hasGpu) {
 Section "Command (with internet)"
 Out-Line "  cd /d `"$repo`""
 Out-Line ("  " + (Format-Cmd $sugg.Main $DataDir))
+if ($sugg.Alt) { Out-Line ("  alternative: " + (Format-Cmd $sugg.Alt $DataDir)) }
 Out-Line "  START-HERE.bat downloads Python (if missing), the packages, the engine and the model (~$($sugg.Disk) GB) and starts it."
 Out-Line "  To start it again later: the run-*.bat it leaves in the folder, or START-HERE.bat without arguments."
 
@@ -288,15 +344,18 @@ Out-Line "  On the PC WITH internet (same repository path on both PCs, e.g. $rep
 Out-Line "    1. cd /d `"$repo`""
 Out-Line ("    2. " + ((Format-Cmd $sugg.Main $usb) -replace ' --port \d+', '') + " --no-start --yes")
 Out-Line "       (E: = external disk with ~$($sugg.Disk + 10) GB free; --no-start downloads and prepares without starting)"
-Out-Line "    3. terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels"
-Out-Line "    4. Copy to the disk the python-3.12.x-amd64.exe installer, the whole $repo folder and the"
-Out-Line "       NVIDIA driver installer (580.65 or newer) for the GPU of the offline PC."
-Out-Line "  On the PC WITHOUT internet:"
-Out-Line "    5. Install the NVIDIA driver, and Python 3.12 in the SAME path as on the other PC (the .venv stores absolute paths)."
-Out-Line "    6. Copy the folder to $repo and connect the disk as E: (or copy Strata-data and change the path)."
+Out-Line "    3. Bundle Python into the Strata folder (from PromptInterceptor):"
+Out-Line "         tools\strata\strata-pack-python.bat -StrataDir `"$repo`""
+Out-Line "       (terminal\python: this PC's Python plus every package, NVIDIA's CUDA libraries included)"
+Out-Line "       Copy to the disk the whole $repo folder and the NVIDIA driver installer (580.65 or newer)"
+Out-Line "       for the GPU of the offline PC."
+Out-Line "  On the PC WITHOUT internet (no Python install needed):"
+Out-Line "    4. Install the NVIDIA driver."
+Out-Line "    5. Copy the folder to $repo and connect the disk as E: (or copy Strata-data and change the path)."
+Out-Line "    6. (Only if you skipped step 3: install the same Python 3.12 and run"
+Out-Line "        tools\strata\strata-fix-venv.bat -StrataDir `"$repo`" once.)"
 Out-Line "    7. In cmd, so that nothing tries to reach the internet:"
 Out-Line "         set PIP_NO_INDEX=1"
-Out-Line "         set PIP_FIND_LINKS=E:\wheels"
 Out-Line "         set HF_HUB_OFFLINE=1"
 Out-Line "         set STRATA_OFFLINE=1"
 Out-Line ("    8. " + (Format-Cmd $sugg.Main $usb -offline))
@@ -305,6 +364,7 @@ Out-Line "  A different GPU on each PC (e.g. RTX 3090 -> RTX 4090): the same eng
 Out-Line "  You only need to build it (--build, with Visual Studio 2022 C++ and the CUDA toolkit) if you switch"
 Out-Line "  vendor (NVIDIA/AMD) or your GPU is older than the RTX 20 series."
 Out-Line "  If the MTP layer is missing (Strata-data\mtp), add --mtp off (it works, a little slower)."
+}
 
 Section "Check and connect PromptInterceptor"
 Out-Line "  curl http://127.0.0.1:$Port/health"

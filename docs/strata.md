@@ -29,17 +29,33 @@ They are prompt reading / output, in tokens per second, ±20 %. They are a refer
 **RAM decides.** Qwen3.8-Flash-Next needs its experts in RAM plus about 10 GB
 (Q2_0's experts take 34 GB, IQ2_XS's 35.5 GB).
 
-| Your PC | Suggestion |
-|---|---|
-| 48 GB of RAM or more | `--family qwen --model Q2_0`; IQ2_XS with 56 GB or more |
-| 32 GB of RAM + a 24 GB GPU | `--family inkling-2-mini --model SQ-20`, or Q2_0 with `--low-ram on` (reads from the SSD, slower) |
-| 16 GB GPU | `inkling-2-mini` SQ-15 |
-| 12 GB GPU | `inkling-2-mini` SQ-10 |
+| RAM | GPU | Suggestion |
+|---|---|---|
+| 120 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q5_K_XL` (all ~108 GB of experts in RAM, 94.6% same top token as Q8_0); `--family qwen --model IQ3_S` if you prefer speed |
+| 100 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q4_K_XL` (~88 GB, 93.1%); or `qwen` IQ3_S |
+| 64 GB or more | any supported GPU, 8 GB or more | `--family qwen --model IQ3_S` (ISTA-DASLab's best pack, 87.7%); Q2_0 for the most speed |
+| 48 GB or more | any supported GPU, 8 GB or more | `--family qwen --model Q2_0`; IQ2_XS with 56 GB or more |
+| 32 GB | 24 GB | `--family inkling-2-mini --model SQ-20`, or Q2_0 with `--low-ram on` (reads from the SSD, slower) |
+| less than 48 GB | 16 GB | `inkling-2-mini` SQ-15 |
+| less than 48 GB | 12 GB | `inkling-2-mini` SQ-10 |
+
+**RAM decides which pack fits, VRAM decides the speed.** Qwen3.8-Flash-Next keeps its experts in RAM, and the card caches the busiest ones,
+so a bigger card is faster but does not lower the RAM needed (Strata's `docs/MODELS.md`).
+- **The speeds in this guide were measured on 24 GB cards.** With Q2_0 at 128K, an RTX 3090 24 GB writes about 100 tok/s and an RTX 5060 Ti
+  16 GB about 62.
+- **8 GB cards work,** noticeably slower (Strata ran it on an RTX 2060 SUPER 8 GB). With 8-15 GB, `strata-check` uses a 64K context to leave
+  the card more room for experts.
+- **Pictures** are read on the GPU from 24 GB, and on the CPU below that (a few seconds per picture).
+- **A supported GPU is required:** an NVIDIA RTX 20-50 or a supported Radeon.
+
+Quality is the share of tokens where the pack picks the same most likely token as Q8_0, from Strata's `docs/QUANTS.md`.
+More bits are slower: on a Radeon AI PRO R9700, IQ3_S writes about 75-95 tok/s, UD-Q4_K_XL 63-88 and UD-Q5_K_XL 57-83.
+UD-Q6_K_XL (~118 GB) gives the same quality as Q5 and leaves too little for the OS on 128 GB.
 
 To find out what suits your PC, run **`tools\strata\strata-check.bat`**. It installs nothing:
 - it checks the requirements;
 - it detects your RAM and GPU;
-- it suggests a model;
+- it suggests a model for its RAM, with a note on what its GPU means for speed (and no suggestion without a supported GPU);
 - it prints the `START-HERE.bat` command, or the offline steps when there is no internet.
 
 ```bat
@@ -143,23 +159,34 @@ so you prepare it on a PC that has a connection and copy it over.
 ```bat
 cd /d C:\Strata
 START-HERE.bat --family qwen --model Q2_0 --context 131072 --data-dir E:\Strata-data --no-start --yes
-terminal\.venv\Scripts\python.exe -m pip download -r terminal\requirements.txt -d E:\wheels
 ```
 
-Also copy to the disk:
-- the `python-3.12.x-amd64.exe` installer;
-- the whole `C:\Strata` folder (the engine is inside it, in `terminal\engine`);
+Then bundle Python into the Strata folder, from PromptInterceptor:
+
+```bat
+tools\strata\strata-pack-python.bat -StrataDir C:\Strata
+```
+
+It builds `C:\Strata\terminal\python` from this PC's Python plus every package setup installed in `terminal\.venv` (NVIDIA's CUDA
+libraries included), copies setup's "already installed" stamp, and checks that the bundled Python starts. About 1 GB.
+Strata's `START-HERE.bat` uses `terminal\python\python.exe` before `.venv` when it exists, so **the offline PC needs no Python at all**:
+not the same version, not the same folder, not the same Windows user name.
+On this PC, `START-HERE.bat` now uses the bundled Python too (same packages). Delete `terminal\python` to go back to `.venv`, and run the
+script again with `-Force` after a Strata update.
+
+Copy to the disk:
+- the whole `C:\Strata` folder: the engine (`terminal\engine`) and the bundled Python (`terminal\python`) are inside it;
 - the **NVIDIA driver 580.65 or newer** installer for the GPU of the offline PC.
 
 **On the PC without internet:**
 
-1. Install the NVIDIA driver and Python 3.12. Install Python in the **same path** as on the other PC (the `.venv` stores absolute paths).
+1. Install the NVIDIA driver.
 2. Copy the folder to `C:\Strata` and connect the disk as `E:`.
-3. In `cmd`:
+3. Nothing to install for Python. (Without the bundled Python, see [Alternative: Python installed on the offline PC](#alternative-python-installed-on-the-offline-pc).)
+4. In `cmd`:
 
    ```bat
    set PIP_NO_INDEX=1
-   set PIP_FIND_LINKS=E:\wheels
    set HF_HUB_OFFLINE=1
    set STRATA_OFFLINE=1
    cd /d C:\Strata
@@ -179,6 +206,20 @@ Notes and limits:
 - If you already have the model's GGUF files in another folder, `--gguf-dir FOLDER` uses them: it checks their SHA-256 and downloads nothing.
 - Strata has not tested this procedure on a PC without a network; it is built from its options (`--no-start`, `--setup`, `--gguf-dir`, the offline policy).
   If a step fails, the `START-HERE.bat` message says what it tried to download.
+
+### Alternative: Python installed on the offline PC
+
+If you skipped `strata-pack-python.bat`, the copied `terminal\.venv` needs a Python of the **same minor version** (3.12) on the offline PC.
+`terminal\.venv\pyvenv.cfg` names the folder of the Python it was made with (`home = C:\Users\<user>\AppData\Local\Programs\Python\Python312`).
+With another Windows user name, that folder does not exist and `START-HERE.bat` finds no Python. Install Python 3.12 (any folder) and run once:
+
+```bat
+tools\strata\strata-fix-venv.bat -StrataDir C:\Strata
+```
+
+It finds the local Python 3.12, backs up `pyvenv.cfg` to `pyvenv.cfg.bak`, rewrites its `home`, `executable` and `command` lines, and checks
+that the environment starts. Add `-Python "C:\path\to\python.exe"` to choose the Python yourself. By hand: edit those three lines.
+Do not delete `.venv` to rebuild it: setup also installed NVIDIA's CUDA libraries there, and they cannot be downloaded offline.
 
 ## Configure PromptInterceptor and OpenCode
 
