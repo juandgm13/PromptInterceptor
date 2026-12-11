@@ -155,7 +155,7 @@ Running Open Code on Windows with a local model? **No configuration needed** —
 
 ### Strata + Open Code
 
-Strata runs large mixture-of-experts models (for example Qwen3.8-Flash-Next) with their experts in system RAM.
+Strata runs mixture-of-experts models: large ones with their experts in system RAM (Qwen3.8-Flash-Next), and smaller ones built for the size of your graphics card (Qwen4-35B-A3B Compact / Balanced / Ultra for 12 / 24 / 32 GB).
 See [docs/strata.md](docs/strata.md) for which model fits your PC, the measured speeds, and installing on a PC without internet.
 
 1. On Windows, run `tools\strata\strata-check.bat C:\Strata`: it checks the PC, suggests a model for its RAM and GPU, and prints the command

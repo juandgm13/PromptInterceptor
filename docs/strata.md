@@ -15,7 +15,7 @@ Strata
 ## Is it worth it compared with Ollama?
 
 Strata does **not** run Ollama's models (for example a dense Qwen 27B). It runs its own packs:
-Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and Inkling-2-Mini.
+Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and Inkling-2-Mini.
 
 Speeds published by Strata for an RTX 3090 24 GB with Qwen3.8-Flash-Next (Strata's `docs/DETAILS.md`).
 They are prompt reading / output, in tokens per second, ±20 %. They are a reference, not a guarantee:
@@ -27,17 +27,27 @@ They are prompt reading / output, in tokens per second, ±20 %. They are a refer
 | IQ3_XXS | ~396 / ~89 | ~378 / ~71 | – |
 
 **RAM decides.** Qwen3.8-Flash-Next needs its experts in RAM plus about 10 GB
-(Q2_0's experts take 34 GB, IQ2_XS's 35.5 GB).
+(Q2_0's experts take 34 GB, IQ2_XS's 35.5 GB). Qwen4-35B-A3B is a smaller model that is chosen by
+**VRAM**: its `.strata` builds are made for a card of 12 GB (Compact, 11.5 GB), 24 GB (Balanced, 22.6 GB)
+or 32 GB (Ultra, 28.1 GB), and only its PLE table (11.5 GB, or 21.8 GB at Q8_0 when RAM allows) stays
+in RAM (Strata's `terminal/strata_control/qwen4_fit.py`). Below 48 GB of RAM it comes first; above,
+it is the faster alternative to the bigger Flash-Next.
 
 | RAM | GPU | Suggestion |
 |---|---|---|
-| 120 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q5_K_XL` (all ~108 GB of experts in RAM, 94.6% same top token as Q8_0); `--family qwen --model IQ3_S` if you prefer speed |
-| 100 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q4_K_XL` (~88 GB, 93.1%); or `qwen` IQ3_S |
-| 64 GB or more | any supported GPU, 8 GB or more | `--family qwen --model IQ3_S` (ISTA-DASLab's best pack, 87.7%); Q2_0 for the most speed |
-| 48 GB or more | any supported GPU, 8 GB or more | `--family qwen --model Q2_0`; IQ2_XS with 56 GB or more |
-| 32 GB | 24 GB | `--family inkling-2-mini --model SQ-20`, or Q2_0 with `--low-ram on` (reads from the SSD, slower) |
-| less than 48 GB | 16 GB | `inkling-2-mini` SQ-15 |
-| less than 48 GB | 12 GB | `inkling-2-mini` SQ-10 |
+| 120 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q5_K_XL` (all ~108 GB of experts in RAM, 94.6% same top token as Q8_0); alternative: Qwen4-35B-A3B for the card (below) |
+| 100 GB or more | any supported GPU, 8 GB or more | `--family unsloth --model UD-Q4_K_XL` (~88 GB, 93.1%); alternative: Qwen4-35B-A3B |
+| 64 GB or more | any supported GPU, 8 GB or more | `--family qwen --model IQ3_S` (ISTA-DASLab's best pack, 87.7%); alternative: Qwen4-35B-A3B |
+| 48 GB or more | any supported GPU, 8 GB or more | `--family qwen --model Q2_0` (IQ2_XS also fits with 56 GB or more); alternative: Qwen4-35B-A3B |
+| 24-47 GB | 32 GB | `--family qwen4-35b-a3b --model Ultra`; alternative `inkling-2-mini` SQ-20 |
+| 24-47 GB | 24 GB | `--family qwen4-35b-a3b --model Balanced`; alternative `inkling-2-mini` SQ-20 (Q2_0 with `--low-ram on` also runs, reading from the SSD, slower) |
+| 24-47 GB | 12-16 GB | `--family qwen4-35b-a3b --model Compact`; alternative `inkling-2-mini` SQ-15 / SQ-10 |
+| 24-47 GB | less than 12 GB | `inkling-2-mini` SQ-10; alternative Qwen4 Compact (part of its experts in RAM, slower) |
+| less than 24 GB | any | `inkling-2-mini` SQ-20 / SQ-15 / SQ-10 for a 24 / 16 / 12 GB card |
+
+Qwen4-35B-A3B for the card: Ultra from 32 GB of VRAM, Balanced from 24 GB, Compact below. Speeds reported to Strata:
+Ultra on an RTX 3090 24 GB about 92 tok/s output and 2,065 tok/s prompt reading at 16K; the Unsloth UD-Q4_K_XL build on an
+RTX 4070 12 GB about 133 / 4,580.
 
 **RAM decides which pack fits, VRAM decides the speed.** Qwen3.8-Flash-Next keeps its experts in RAM, and the card caches the busiest ones,
 so a bigger card is faster but does not lower the RAM needed (Strata's `docs/MODELS.md`).

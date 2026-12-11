@@ -150,50 +150,61 @@ function Find-StrataDir {
 
 # ---------------------------------------------------------------- model suggestion
 
+function Get-Qwen4Build([double]$vram) {
+    # Strata's terminal/strata_control/qwen4_fit.py (VRAM_BUILDS): Ultra from 30 GiB of VRAM, Balanced from 22,
+    # Compact below (from 11.5 GiB it fits the card; with less its experts spill to RAM). The PLE n-gram table
+    # (Q4 11.5 GB, Q8_0 21.8 GB when RAM allows) stays in RAM. Disk: build + PLE + MTP/vision/Loop files.
+    if ($vram -ge 30) { return @{ Family = "qwen4-35b-a3b"; Model = "Ultra"; Extra = ""; Why = "Qwen4-35B-A3B Ultra (28.1 GB), made for a 32 GB card"; Disk = 55 } }
+    if ($vram -ge 22) { return @{ Family = "qwen4-35b-a3b"; Model = "Balanced"; Extra = ""; Why = "Qwen4-35B-A3B Balanced (22.6 GB), made for a 24 GB card"; Disk = 50 } }
+    if ($vram -ge 11.5) { return @{ Family = "qwen4-35b-a3b"; Model = "Compact"; Extra = ""; Why = "Qwen4-35B-A3B Compact (11.5 GB), made for a 12-16 GB card"; Disk = 40 } }
+    return @{ Family = "qwen4-35b-a3b"; Model = "Compact"; Extra = ""; Why = "Qwen4-35B-A3B Compact (11.5 GB): on this card part of its experts go to RAM, slower"; Disk = 40 }
+}
+
+function Get-InklingBuild([double]$vram) {
+    # Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
+    if ($vram -ge 23) { return @{ Family = "inkling-2-mini"; Model = "SQ-20"; Extra = ""; Why = "Inkling-2-Mini SQ-20 (19.3 GB): fits entirely on a 24 GB GPU"; Disk = 25 } }
+    if ($vram -ge 15) { return @{ Family = "inkling-2-mini"; Model = "SQ-15"; Extra = ""; Why = "Inkling-2-Mini SQ-15 (14.3 GB), made for 16 GB of VRAM"; Disk = 20 } }
+    return @{ Family = "inkling-2-mini"; Model = "SQ-10"; Extra = ""; Why = "Inkling-2-Mini SQ-10 (10.5 GB), made for 12 GB of VRAM (hybrid mode with less)"; Disk = 16 }
+}
+
 function Get-Suggestion([double]$ram, [double]$vram) {
     # Strata's docs/MODELS.md: Qwen3.8-Flash-Next needs RAM >= experts + ~10 GB
     # (Q2_0 34 GB, IQ2_XS 35.5 GB, IQ3_S 50 GB); Unsloth's packs keep every expert in RAM with 16 GB to spare
     # (UD-Q4_K_XL ~88 GB, UD-Q5_K_XL ~108 GB, UD-Q6_K_XL ~118 GB: same quality as Q5, too tight on 128 GB).
-    # Inkling-2-Mini SQ-20/15/10 is made for 24/16/12 GB of VRAM.
-    $iq3s = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "ISTA-DASLab's best pack (matches the full model on the published tests), faster than Unsloth's" }
+    # With 48 GB of RAM or more the big Flash-Next stays first and Qwen4-35B-A3B (smaller, almost all on the GPU,
+    # faster) is the alternative; with less RAM Qwen4-35B-A3B comes first and Inkling-2-Mini is the alternative.
+    $q4 = Get-Qwen4Build $vram
+    $q4Alt = @{ Family = $q4.Family; Model = $q4.Model; Extra = ""; Why = "$($q4.Why); a smaller model, almost all on the GPU, faster" }
+    $main = $null; $disk = 0
     if ($ram -ge 120) {
-        return @{
-            Main = @{ Family = "unsloth"; Model = "UD-Q5_K_XL"; Extra = ""; Why = "Unsloth 5-bit, close to Q8_0 (94.6% same top token); all experts (~108 GB) in RAM" }
-            Alt = $iq3s; Disk = 160
-        }
+        $main = @{ Family = "unsloth"; Model = "UD-Q5_K_XL"; Extra = ""; Why = "Unsloth 5-bit, close to Q8_0 (94.6% same top token); all experts (~108 GB) in RAM" }; $disk = 160
+    } elseif ($ram -ge 100) {
+        $main = @{ Family = "unsloth"; Model = "UD-Q4_K_XL"; Extra = ""; Why = "Unsloth 4-bit (93.1% same top token as Q8_0); all experts (~88 GB) in RAM" }; $disk = 115
+    } elseif ($ram -ge 64) {
+        $main = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "Qwen3.8-Flash-Next, ISTA-DASLab's best pack (matches the full model on the published tests); 50 GB of experts in RAM" }; $disk = 85
+    } elseif ($ram -ge 48) {
+        $why = "Qwen3.8-Flash-Next, the fastest: experts (34 GB) in RAM, the hot ones on the GPU"
+        if ($ram -ge 56) { $why += " (IQ2_XS also fits: a bit more quality, 35.5 GB of experts)" }
+        $main = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = $why }; $disk = 82
     }
-    if ($ram -ge 100) {
-        return @{
-            Main = @{ Family = "unsloth"; Model = "UD-Q4_K_XL"; Extra = ""; Why = "Unsloth 4-bit (93.1% same top token as Q8_0); all experts (~88 GB) in RAM" }
-            Alt = $iq3s; Disk = 115
-        }
+    if ($main) { return @{ Main = $main; Alt = $q4Alt; Disk = [math]::Max($disk, $q4.Disk) } }
+
+    $ink = Get-InklingBuild $vram
+    if ($vram -ge 11.5 -and $ram -ge 24) {
+        # Qwen4's build fits the card; the PLE table (11.5 GB) and the system fit in RAM.
+        return @{ Main = @{ Family = $q4.Family; Model = $q4.Model; Extra = ""; Why = $q4.Why }
+                  Alt = @{ Family = $ink.Family; Model = $ink.Model; Extra = ""; Why = "$($ink.Why); a smaller model" }
+                  Disk = [math]::Max($q4.Disk, $ink.Disk) }
     }
-    if ($ram -ge 64) {
-        return @{
-            Main = @{ Family = "qwen"; Model = "IQ3_S"; Extra = ""; Why = "Qwen3.8-Flash-Next, ISTA-DASLab's best pack (matches the full model on the published tests); 50 GB of experts in RAM" }
-            Alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "the fastest pack, lower quality (34 GB of experts)" }; Disk = 85
-        }
-    }
-    if ($ram -ge 48) {
-        $alt = $null
-        if ($ram -ge 56) { $alt = @{ Family = "qwen"; Model = "IQ2_XS"; Extra = ""; Why = "a bit more quality, a bit less speed (35.5 GB of experts in RAM)" } }
-        return @{
-            Main = @{ Family = "qwen"; Model = "Q2_0"; Extra = ""; Why = "Qwen3.8-Flash-Next, the fastest: experts (34 GB) in RAM, the hot ones on the GPU" }
-            Alt = $alt; Disk = 82
-        }
-    }
-    if ($vram -ge 23) {
-        $alt = $null
-        if ($ram -ge 30) { $alt = @{ Family = "qwen"; Model = "Q2_0"; Extra = "--low-ram on"; Why = "bigger model, but it reads experts from the SSD: much slower" } }
-        return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-20"; Extra = ""; Why = "Inkling-2-Mini SQ-20 (19.3 GB): fits entirely on a 24 GB GPU" }; Alt = $alt; Disk = 25 }
-    }
-    if ($vram -ge 15) { return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-15"; Extra = ""; Why = "Inkling-2-Mini SQ-15 (14.3 GB), made for 16 GB of VRAM" }; Alt = $null; Disk = 20 } }
-    return @{ Main = @{ Family = "inkling-2-mini"; Model = "SQ-10"; Extra = ""; Why = "Inkling-2-Mini SQ-10 (10.5 GB), made for 12 GB of VRAM (hybrid mode with less)" }; Alt = $null; Disk = 16 }
+    $alt = $null
+    if ($ram -ge 24) { $alt = @{ Family = $q4.Family; Model = $q4.Model; Extra = ""; Why = $q4.Why } }
+    return @{ Main = @{ Family = $ink.Family; Model = $ink.Model; Extra = ""; Why = $ink.Why }; Alt = $alt
+              Disk = $(if ($alt) { [math]::Max($ink.Disk, $q4.Disk) } else { $ink.Disk }) }
 }
 
 function Format-Cmd($s, [string]$dataDir, [switch]$offline) {
     $ctx = ""
-    if ($s.Family -in @("qwen", "unsloth")) { $ctx = " --context $Context" }
+    if ($s.Family -in @("qwen", "unsloth", "qwen4-35b-a3b")) { $ctx = " --context $Context" }
     $extra = ""; if ($s.Extra) { $extra = " " + $s.Extra }
     $start = $(if ($offline) { "--setup " } else { "" })
     return "START-HERE.bat $start--family $($s.Family) --model $($s.Model)$ctx$extra --port $Port --data-dir `"$dataDir`""
@@ -210,7 +221,7 @@ if ($IsWin) {
 } else { Warn "Not Windows: this script is meant for Windows (on Linux use ./setup.sh --check)" }
 
 $ram = Get-RamGB
-if ($ram -ge 48) { Ok "RAM: $ram GB" } elseif ($ram -ge 30) { Warn "RAM: $ram GB (Qwen3.8-Flash-Next only in low-RAM mode)" } else { Warn "RAM: $ram GB (low: small models only)" }
+if ($ram -ge 48) { Ok "RAM: $ram GB" } elseif ($ram -ge 24) { Warn "RAM: $ram GB (enough for Qwen4-35B-A3B and Inkling-2-Mini; Qwen3.8-Flash-Next only in low-RAM mode)" } else { Warn "RAM: $ram GB (low: Inkling-2-Mini only)" }
 
 $avx2 = Test-Avx2
 if ($avx2 -eq $true) { Ok "CPU with AVX2" } elseif ($avx2 -eq $false) { Miss "CPU without AVX2: the ready-made engines need it (see Strata's docs/OLDER_GPUS.md)" } else { Info "Could not check AVX2" }
@@ -305,6 +316,11 @@ if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
     Out-Line "      IQ3_S        75 / 95     (same top token as Q8_0: 87.7%)"
     Out-Line "      UD-Q4_K_XL   63 / 88     (93.1%)"
     Out-Line "      UD-Q5_K_XL   57-60 / 81-83   (94.6%)"
+} elseif ($sugg.Main.Family -eq "qwen4-35b-a3b") {
+    Out-Line "  Reference published by Strata's community (decode tok/s, prompt tok/s at 16K; another card, not a guarantee):"
+    Out-Line "      Ultra        RTX 3090 24 GB (part in RAM)   ~92 / ~2065"
+    Out-Line "      UD-Q4_K_XL   RTX 4070 12 GB                 ~133 / ~4580"
+    Out-Line "  START-HERE.bat sets up pictures and the MTP draft layer, and picks the PLE table (Q4, or Q8_0 when RAM allows)."
 } elseif ($sugg.Main.Family -eq "qwen") {
     Out-Line "  Reference measured by Strata on an RTX 3090 24 GB (prompt / output, tok/s, +-20%, not a guarantee):"
     Out-Line "      Q2_0     32K ~521/~130   128K ~495/~100   262K ~453/~85"
@@ -312,6 +328,11 @@ if ($sugg.Main.Family -eq "unsloth" -or $sugg.Main.Model -eq "IQ3_S") {
 }
 if ($gpuVendor -and $gpuVendor -ne "NVIDIA") { Warn "GPU ${gpuVendor}: check in Strata's guides that your card and this model are supported" }
 
+# Qwen4-35B-A3B: the build is chosen for the card; with less VRAM than it was made for, experts go to RAM.
+if ($sugg.Main.Family -eq "qwen4-35b-a3b") {
+    if ($vram -ge 11.5) { Ok "GPU $vram GB: the $($sugg.Main.Model) build is made for this card; the PLE table (11.5-21.8 GB) stays in RAM." }
+    else { Warn "GPU $vram GB: below 12 GB part of Compact's experts are held in RAM (slower)." }
+}
 # RAM decides which pack fits (the experts live in RAM); VRAM decides speed (the card caches the busiest experts).
 if ($sugg.Main.Family -in @("qwen", "unsloth")) {
     if (-not $vramKnown) {
