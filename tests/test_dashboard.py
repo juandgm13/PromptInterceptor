@@ -1237,3 +1237,27 @@ async def test_dashboard_modal_prompt_sections(client):
     assert "function buildPromptSections(" in html
     assert "function estTokens(" in html
     assert "setPromptSectionsOpen(true)" in html
+
+
+# ---------------------------------------------------------------------------
+# /api/gpu
+# ---------------------------------------------------------------------------
+
+async def test_api_gpu_with_sampler(client):
+    from prompt_interceptor import gpu_telemetry
+    view = {"available": True, "source": "nvidia-smi", "interval_s": 2.0,
+            "gpus": [{"index": 0, "name": "RTX", "util": 50.0, "temp": 60.0, "power": 100.0,
+                      "mem_used": 1, "mem_total": 2, "history": {"util": [50.0], "temp": [60.0]}}]}
+    fake = MagicMock()
+    fake.view.return_value = view
+    with patch.object(gpu_telemetry, "get_sampler", return_value=fake):
+        r = await client.get("/api/gpu")
+    assert r.status_code == 200
+    assert r.json() == view
+
+
+async def test_api_gpu_without_sampler(client):
+    from prompt_interceptor import gpu_telemetry
+    with patch.object(gpu_telemetry, "get_sampler", return_value=None):
+        r = await client.get("/api/gpu")
+    assert r.json() == {"available": False, "gpus": []}

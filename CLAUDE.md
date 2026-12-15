@@ -65,11 +65,19 @@ Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 - Live prompt viewer (image badge + thumbnails/lightbox for vision requests)
 - Modal shows the prompt sent to Ollama as collapsible sections (System / Skills / Tools / Messages / Options) with a display-only token estimate (~4 chars/token)
 - Rows still waiting for a response are tinted light blue; GPU column shows GPU / GPU+CPU / CPU offload (as in the modal)
+- tok/s column (answer speed; `~` = estimated from the duration, `❄ cold` = model loaded for that request; tooltip with TTFT, prompt tok/s, cached tokens); the modal's Performance row adds the GPU's state when the response finished
+- Stat cards: Avg tok/s (last 20 responses, sparkline) and GPU (temperature, load, VRAM, power, load sparkline of the last minute; hidden when no GPU can be read)
 - Intercept queue (forward/edit/drop)
 - Statistics display
 
+### `prompt_interceptor/gpu_telemetry.py`
+- GPU sampler started with the dashboard (every 2 s, one minute of history)
+- Ollama: `nvidia-smi --query-gpu`; Strata: the server's `GET /metrics` (`hardware`)
+- Feeds `/api/gpu` and each log entry's `_gpu`
+
 ### `prompt_interceptor/logger.py`
 - Request/response logging
+- Per-response speed `_perf` (`extract_perf`: tok/s, prompt tok/s, TTFT, model load, cached tokens) and GPU snapshot `_gpu`
 - Log file management
 - Statistics collection
 
@@ -135,6 +143,7 @@ Edit `prompt_interceptor/config.json`:
 - `/api/disable-rule/{index}` - Disable modifier
 - `/api/logs` - Recent traffic logs (base64 images replaced by placeholders; model discovery hidden unless `include_discovery=true`)
 - `/api/logs/{id}` - One full log entry (images included)
+- `/api/gpu` - GPU readings with a minute of history (nvidia-smi with Ollama, Strata `/metrics` with Strata)
 - `/api/logs/{id}/images` - Images sent in a request (data URIs / URLs)
 - `/api/raw-logs` - All logs (no limit)
 - `/api/reset` - Clear logs and reset session (POST)

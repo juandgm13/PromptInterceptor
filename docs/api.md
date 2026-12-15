@@ -121,6 +121,7 @@ Content-Type: application/json
 |--------|------|-------------|
 | `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`, `/api/version`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
 | `GET` | `/api/logs/{request_id}` | One full log entry, images included |
+| `GET` | `/api/gpu` | GPU readings: `{available, source, interval_s, gpus: [{index, name, util, temp, power, mem_used, mem_total, history: {util: [], temp: []}}]}` (memory in bytes, a minute of history). Source: `nvidia-smi` with Ollama (`available: false` without it), the Strata server's `GET /metrics` with Strata |
 | `GET` | `/api/logs/{request_id}/images` | Images sent in that request, ready for `<img src>` |
 | `DELETE` | `/api/logs/{request_id}` | Delete one log entry |
 | `GET` | `/api/raw-logs` | All available logs (no limit), images included |
@@ -149,6 +150,8 @@ Image URLs (`http(s)://`) are returned as-is in `src`, with `mime: null`.
 | Field | Description |
 |-------|-------------|
 | `status_code` | Response status. Missing while the request is still in flight. Proxy-side failures also set it: `408` (Ollama read timeout), `502` (cannot connect), `500` (other error), `499` (client disconnected mid-stream), with `response_body: {"error": "..."}` |
+| `_perf` | Speed of the response (2xx only; each key only when it can be worked out): `gen_tok_s` (answer tok/s: Ollama `eval_count/eval_duration`, Strata `timings.predicted_per_second`, else completion tokens / (duration − TTFT) with `estimated: true`), `prefill_tok_s` (prompt tok/s), `ttft_ms` (first byte from the backend on streams; Ollama non-stream: load + prompt eval), `load_ms` and `cold` (model load over 500 ms, Ollama), `cached_tokens` (Strata `cache_n`, Anthropic `cache_read_input_tokens`, OpenAI `prompt_tokens_details.cached_tokens`) |
+| `_gpu` | `{"gpus": [{index, name, util, temp, power, mem_used, mem_total}]}`: the GPU when the response was logged (only while the dashboard's GPU sampler has a reading) |
 | `_image_count` | Number of images in the request (only in `/api/logs`, when the request has images) |
 | `_num_ctx_override` | `{"client": 8192, "sent": 32768}` when the proxy replaced the client's `options.num_ctx` with `context_size` (`client` is `null` if the client sent none). `body` then shows the body actually forwarded |
 
