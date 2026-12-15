@@ -150,6 +150,10 @@ Edit `prompt_interceptor/config.json`:
 }
 ```
 
+## Versioning
+
+The version lives only in `prompt_interceptor/_version.py` (`__version__`; `pyproject.toml` reads it from there). Every change to the tool itself (code in `prompt_interceptor/`, its `config.example.json` or `requirements.txt`) bumps the patch number in the same commit. Changes that only touch `docs/`, `tools/`, `tests/` or `CLAUDE.md` do not bump it.
+
 ## Documentation
 
 - `docs/architecture.md` - System architecture and request flow
