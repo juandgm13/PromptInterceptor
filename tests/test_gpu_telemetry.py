@@ -6,7 +6,8 @@ import pytest
 
 from prompt_interceptor import gpu_telemetry
 from prompt_interceptor.config import Config
-from prompt_interceptor.gpu_telemetry import GpuSampler, parse_nvidia_smi, parse_strata_metrics
+from prompt_interceptor.gpu_telemetry import (GpuSampler, is_local_host, parse_nvidia_smi, parse_strata_metrics,
+                                              target_host)
 
 MIB = 1024 * 1024
 
@@ -57,7 +58,7 @@ def test_sampler_without_nvidia_smi_reports_unavailable():
         s.sample_once()
     assert s.available is False
     assert s.latest() is None
-    assert s.view() == {"available": False, "source": "nvidia-smi", "interval_s": 2.0, "gpus": []}
+    assert s.view() == {"available": False, "remote": False, "source": "nvidia-smi", "interval_s": 2.0, "gpus": []}
 
 
 def test_sampler_gives_up_after_failures():
@@ -97,3 +98,55 @@ def test_sampler_strata_source_uses_metrics():
 
 def test_latest_snapshot_without_sampler():
     assert gpu_telemetry.latest_snapshot() is None
+
+
+# --------------------------------------------------------------------------- Ollama on another computer
+
+def test_target_host():
+    assert target_host("http://192.168.1.20:11434") == "192.168.1.20"
+    assert target_host("http://LocalHost:11434/") == "localhost"
+    assert target_host("[::1]:11434") == "::1"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "127.0.1.1", "::1", "0.0.0.0", ""])
+def test_local_hosts(host):
+    assert is_local_host(host) is True
+
+
+def test_this_pcs_name_is_local():
+    import socket
+    assert is_local_host(socket.gethostname().lower()) is True
+
+
+def test_other_hosts_are_remote():
+    is_local_host.cache_clear()
+    with patch("prompt_interceptor.gpu_telemetry.socket.getaddrinfo",
+               side_effect=lambda h, *_: [(0, 0, 0, "", ("192.168.1.20", 0))] if h == "192.168.1.20"
+               else [(0, 0, 0, "", ("192.168.1.10", 0))]):
+        assert is_local_host("192.168.1.20") is False
+        assert is_local_host("192.168.1.10") is True        # this PC's own LAN address
+    is_local_host.cache_clear()
+    with patch("prompt_interceptor.gpu_telemetry.socket.getaddrinfo", side_effect=OSError("no such host")):
+        assert is_local_host("gpu-box.lan") is False         # unknown names: remote, no false readings
+    is_local_host.cache_clear()
+
+
+def test_remote_ollama_reads_nothing_and_says_why():
+    s = GpuSampler(Config(backend="ollama", target="http://192.168.1.20:11434"))
+    with patch("prompt_interceptor.gpu_telemetry.is_local_host", return_value=False), \
+         patch("prompt_interceptor.gpu_telemetry._read_nvidia_smi") as rd:
+        s.sample_once()
+        view = s.view()
+    rd.assert_not_called()
+    assert s.latest() is None                                 # no _gpu in log entries
+    assert view["remote"] is True and view["available"] is False
+    assert view["source"] == "remote" and view["target_host"] == "192.168.1.20"
+
+
+def test_remote_strata_still_read():
+    s = GpuSampler(Config(backend="strata", target="http://192.168.1.20:8081"))
+    with patch("prompt_interceptor.gpu_telemetry._read_strata",
+               return_value=[{"index": 0, "name": "X", "util": 1.0, "temp": 2.0, "power": None,
+                              "mem_used": None, "mem_total": None}]):
+        s.sample_once()
+    assert s.view()["remote"] is False and s.available

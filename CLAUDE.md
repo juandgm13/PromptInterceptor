@@ -73,6 +73,7 @@ Ollama (target: 11434) or Strata (backend "strata", target: 8081)
 ### `prompt_interceptor/gpu_telemetry.py`
 - GPU sampler started with the dashboard (every 2 s, one minute of history)
 - Ollama: `nvidia-smi --query-gpu`; Strata: the server's `GET /metrics` (`hardware`)
+- Ollama on another computer (`target` not this PC): nothing is read (nvidia-smi would show this PC's GPU); `/api/gpu` returns `remote: true` and the GPU card says "Remote GPU: no telemetry"
 - Feeds `/api/gpu` and each log entry's `_gpu`
 
 ### `prompt_interceptor/logger.py`

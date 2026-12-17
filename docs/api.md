@@ -121,7 +121,7 @@ Content-Type: application/json
 |--------|------|-------------|
 | `GET` | `/api/logs?limit=20` | Recent traffic logs (default limit: 20). Paths in `dashboard_hidden_paths` (model discovery: `/api/tags`, `/api/show`, `/api/version`) are skipped before the limit unless `include_discovery=true`; the response also carries `hidden_paths`. Base64 images in request bodies are replaced by placeholders such as `"<image #1, 356 KB>"` and the entry gets `_image_count` |
 | `GET` | `/api/logs/{request_id}` | One full log entry, images included |
-| `GET` | `/api/gpu` | GPU readings: `{available, source, interval_s, gpus: [{index, name, util, temp, power, mem_used, mem_total, history: {util: [], temp: []}}]}` (memory in bytes, a minute of history). Source: `nvidia-smi` with Ollama (`available: false` without it), the Strata server's `GET /metrics` with Strata |
+| `GET` | `/api/gpu` | GPU readings: `{available, source, interval_s, gpus: [{index, name, util, temp, power, mem_used, mem_total, history: {util: [], temp: []}}]}` (memory in bytes, a minute of history). Source: `nvidia-smi` with Ollama on this PC (`available: false` without it), the Strata server's `GET /metrics` with Strata (also remote). With Ollama on another computer nothing is read: `{available: false, remote: true, source: "remote", target_host}` |
 | `GET` | `/api/logs/{request_id}/images` | Images sent in that request, ready for `<img src>` |
 | `DELETE` | `/api/logs/{request_id}` | Delete one log entry |
 | `GET` | `/api/raw-logs` | All available logs (no limit), images included |

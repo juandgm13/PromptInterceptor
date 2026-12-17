@@ -1260,4 +1260,4 @@ async def test_api_gpu_without_sampler(client):
     from prompt_interceptor import gpu_telemetry
     with patch.object(gpu_telemetry, "get_sampler", return_value=None):
         r = await client.get("/api/gpu")
-    assert r.json() == {"available": False, "gpus": []}
+    assert r.json() == {"available": False, "remote": False, "gpus": []}

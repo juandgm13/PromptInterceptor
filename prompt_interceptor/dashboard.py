@@ -1151,6 +1151,15 @@ async function loadGpu() {
     const r = await fetch('/api/gpu');
     const data = await r.json();
     const box = document.getElementById('stat-gpu-box');
+    if (data.remote) {
+      document.getElementById('stat-gpu').innerHTML = '<div class="gpu-line" style="color:#9a9ac0">&#x1F5A5; Remote GPU</div>' +
+        '<div class="stat-sub">No telemetry: Ollama runs on ' + esc(data.target_host || 'another computer') +
+        ', and its API does not report GPU temperature or load</div>';
+      document.getElementById('stat-gpu-label').textContent = 'GPU';
+      document.getElementById('stat-gpu-label').title = 'Speed figures (tok/s, TTFT) still work: they come from the responses';
+      box.style.display = '';
+      return;
+    }
     if (!data.available || !data.gpus || !data.gpus.length) { box.style.display = 'none'; return; }
     const many = data.gpus.length > 1;
     document.getElementById('stat-gpu').innerHTML = data.gpus.map(g => {
@@ -1715,7 +1724,7 @@ async def health():
 async def api_gpu():
     """GPU load, temperature, power and VRAM with a minute of history (nvidia-smi, or Strata's /metrics)."""
     sampler = gpu_telemetry.get_sampler()
-    return JSONResponse(sampler.view() if sampler is not None else {"available": False, "gpus": []})
+    return JSONResponse(sampler.view() if sampler is not None else {"available": False, "remote": False, "gpus": []})
 
 
 @router.get("/target-health")

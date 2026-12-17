@@ -5,6 +5,9 @@ A daemon thread samples every SAMPLE_INTERVAL_S seconds:
 - backend "ollama": ``nvidia-smi --query-gpu`` (installed with every NVIDIA driver; no pip package). Without
   nvidia-smi, or after MAX_FAILURES failed reads in a row, the sampler gives up and reports available=False.
 - backend "strata": the Strata server's ``GET /metrics`` (``hardware``), which reads NVIDIA, AMD and Apple GPUs.
+- backend "ollama" on another computer (``target`` is not this PC): nothing is read. nvidia-smi would show this
+  PC's GPU, not the one running the model, and Ollama's API reports no GPU temperature or load; /api/gpu says
+  ``remote: true`` so the dashboard can say why there is no reading.
 
 Anything that cannot be read is None; nothing here can stop the proxy.
 """
@@ -12,12 +15,16 @@ Anything that cannot be read is None; nothing here can stop the proxy.
 from __future__ import annotations
 
 import collections
+import functools
+import ipaddress
 import os
+import socket
 import shutil
 import subprocess
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -99,6 +106,44 @@ def parse_strata_metrics(data: Any) -> List[Dict[str, Any]]:
     return gpus
 
 
+def target_host(target: str) -> str:
+    """The host name or address of a target URL ("http://192.168.1.20:11434" -> "192.168.1.20")."""
+    try:
+        return (urlsplit(target if "://" in target else f"http://{target}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+@functools.lru_cache(maxsize=32)
+def is_local_host(host: str) -> bool:
+    """True when ``host`` is this computer: localhost, a loopback or unspecified address, this PC's name, or a
+    name/address that resolves to one of this PC's addresses. Unknown names count as remote (no false readings).
+    Cached: a target does not move while the proxy runs."""
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    own_names = {socket.gethostname().lower(), socket.getfqdn().lower()}
+    if host in own_names:
+        return True
+    try:
+        addrs = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return False
+    own = set()
+    for name in own_names:
+        try:
+            own |= {info[4][0] for info in socket.getaddrinfo(name, None)}
+        except (OSError, UnicodeError):
+            pass
+    for addr in addrs:
+        try:
+            ip = ipaddress.ip_address(addr.split("%")[0])
+        except ValueError:
+            continue
+        if ip.is_loopback or ip.is_unspecified or addr in own:
+            return True
+    return False
+
+
 def _read_nvidia_smi(exe: str) -> List[Dict[str, Any]]:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     out = subprocess.run(
@@ -139,12 +184,17 @@ class GpuSampler:
 
     @property
     def source(self) -> str:
-        return "strata" if is_strata(self.config) else "nvidia-smi"
+        """"strata", "nvidia-smi" (Ollama on this PC) or "remote" (Ollama on another computer: no readings)."""
+        if is_strata(self.config):
+            return "strata"
+        return "nvidia-smi" if is_local_host(target_host(self.config.target)) else "remote"
 
     # --------------------------------------------------------------------------------------- sampling
     def read(self, source: str) -> List[Dict[str, Any]]:
         if source == "strata":
             return _read_strata(self.config.target, strata_auth_headers(self.config))
+        if source == "remote":
+            return []
         if not self._smi_looked:
             self._smi, self._smi_looked = shutil.which("nvidia-smi"), True
             self._smi_gave_up = self._smi is None
@@ -207,14 +257,19 @@ class GpuSampler:
 
     def view(self) -> Dict[str, Any]:
         """GET /api/gpu: availability, the source, and each GPU's reading with its minute of history."""
+        source = self.source
         with self._lock:
+            if source == "remote":
+                return {"available": False, "remote": True, "source": source,
+                        "target_host": target_host(self.config.target), "interval_s": SAMPLE_INTERVAL_S,
+                        "gpus": []}
             gpus = []
             for index, g in sorted(self._gpus.items()):
                 hist = list(self._history.get(index, ()))
                 gpus.append({**g, "history": {"util": [h["util"] for h in hist],
                                               "temp": [h["temp"] for h in hist]}})
-            return {"available": bool(gpus), "source": self.source, "interval_s": SAMPLE_INTERVAL_S,
-                    "gpus": gpus}
+            return {"available": bool(gpus), "remote": False, "source": source,
+                    "interval_s": SAMPLE_INTERVAL_S, "gpus": gpus}
 
 
 _sampler: Optional[GpuSampler] = None

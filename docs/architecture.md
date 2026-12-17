@@ -46,7 +46,7 @@ flowchart TD
 | `launcher.py` | tkinter desktop launcher: 3-step sequential UI (Engine → Client → Dashboard), model list from Ollama `/api/tags` or Strata `/v1/models` (`_fetch_strata_models`), work-dir or Python app configuration, OpenCode provider entry (`_apply_opencode_provider`) |
 | `interceptor.py` | Async pause/resume of in-flight requests |
 | `logger.py` | Traffic logging to JSON files, rotation, stats; the model's context size from Ollama `/api/ps` or Strata `/v1/models` (`get_target_model_info`, `_get_strata_model_info`); per-response speed (`extract_perf` → `_perf`, TTFT from `start_timer`/`mark_first_token`) and the GPU's state (`_gpu`) |
-| `gpu_telemetry.py` | GPU sampler (daemon thread, every 2 s, a minute of history) started with the dashboard: `nvidia-smi --query-gpu` with Ollama, Strata's `GET /metrics` with Strata; feeds `/api/gpu` and each log entry's `_gpu`. Never raises |
+| `gpu_telemetry.py` | GPU sampler (daemon thread, every 2 s, a minute of history) started with the dashboard: `nvidia-smi --query-gpu` with Ollama on this PC (nothing, `remote: true`, when `target` is another computer), Strata's `GET /metrics` with Strata; feeds `/api/gpu` and each log entry's `_gpu`. Never raises |
 | `health.py` | Health check and status endpoints |
 | `cors_middleware.py` | CORS configuration |
 | `models/request_model.py` | Pydantic models for Chat/Generate requests |
