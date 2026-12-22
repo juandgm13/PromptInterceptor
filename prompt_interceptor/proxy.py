@@ -146,6 +146,8 @@ def _parse_sse_response(chunks: list) -> Optional[Dict[str, Any]]:
     full_content = ""
     full_thinking = ""
     final_message: Dict[str, Any] = {}
+    usage: Dict[str, Any] = {}
+    timings: Optional[Dict[str, Any]] = None
 
     for chunk in chunks:
         text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
@@ -166,12 +168,23 @@ def _parse_sse_response(chunks: list) -> Optional[Dict[str, Any]]:
                         full_thinking += delta.get("thinking", "")
                 elif obj_type == "message_start":
                     final_message = dict(obj.get("message", {}))
+                    if isinstance(final_message.get("usage"), dict):
+                        usage.update(final_message["usage"])
+                elif obj_type == "message_delta" and isinstance(obj.get("usage"), dict):
+                    # output_tokens arrive here, after the last content block
+                    usage.update({k: v for k, v in obj["usage"].items() if v is not None})
+                if isinstance(obj.get("timings"), dict):          # Strata: llama.cpp-style speeds
+                    timings = obj["timings"]
             except (json.JSONDecodeError, AttributeError):
                 pass
 
     if not full_content and not full_thinking and not final_message:
         return None
     result = dict(final_message)
+    if usage:
+        result["usage"] = usage
+    if timings:
+        result["timings"] = timings
     content_blocks = []
     if full_thinking:
         content_blocks.append({"type": "thinking", "thinking": full_thinking})
@@ -188,6 +201,8 @@ def _parse_openai_sse_response(chunks: list) -> Optional[Dict[str, Any]]:
     full_thinking = ""
     tool_calls_by_index: Dict[int, Dict] = {}
     final_obj: Dict[str, Any] = {}
+    usage: Optional[Dict[str, Any]] = None
+    timings: Optional[Dict[str, Any]] = None
     for chunk in chunks:
         text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else chunk
         for line in text.split("\n"):
@@ -219,6 +234,10 @@ def _parse_openai_sse_response(chunks: list) -> Optional[Dict[str, Any]]:
                             entry["function"]["name"] += fn["name"]
                         if fn.get("arguments"):
                             entry["function"]["arguments"] += fn["arguments"]
+                if isinstance(obj.get("usage"), dict):
+                    usage = obj["usage"]
+                if isinstance(obj.get("timings"), dict):          # Strata: llama.cpp-style speeds
+                    timings = obj["timings"]
                 final_obj = obj
             except (json.JSONDecodeError, AttributeError):
                 pass
@@ -227,6 +246,10 @@ def _parse_openai_sse_response(chunks: list) -> Optional[Dict[str, Any]]:
     if not full_content and not full_thinking and not full_tool_calls and not final_obj:
         return None
     result = dict(final_obj)
+    if usage:
+        result["usage"] = usage
+    if timings:
+        result["timings"] = timings
     if full_content or full_thinking or full_tool_calls:
         base_choice = result["choices"][0] if result.get("choices") else {}
         msg: Dict[str, Any] = {"role": "assistant", "content": full_content}
@@ -663,6 +686,8 @@ async def handle_passthrough(request: Request, logger: Optional[TrafficLogger] =
             try:
                 async for chunk in resp.aiter_bytes():
                     if chunk:
+                        if logger:
+                            logger.mark_first_token(request_id)
                         accumulated.append(chunk)
                         yield chunk
             except Exception as exc:
@@ -774,6 +799,8 @@ async def handle_v1_messages(
             try:
                 async for chunk in resp.aiter_bytes():
                     if chunk:
+                        if logger:
+                            logger.mark_first_token(request_id)
                         accumulated.append(chunk)
             except httpx.TimeoutException:
                 error_status, error_str = 408, "Request timeout"
@@ -929,6 +956,8 @@ async def handle_v1_chat_completions(
             try:
                 async for chunk in resp.aiter_bytes():
                     if chunk:
+                        if logger:
+                            logger.mark_first_token(request_id)
                         accumulated.append(chunk)
             except httpx.TimeoutException:
                 error_status, error_str = 408, "Request timeout"
@@ -1369,6 +1398,8 @@ async def handle_stream_chat(
         try:
             async for chunk in resp.aiter_bytes():
                 if chunk:
+                    if logger:
+                        logger.mark_first_token(request_id)
                     accumulated.append(chunk)
                     yield chunk  # stream to client immediately; accumulate for post-processing
         except httpx.TimeoutException:
@@ -1477,6 +1508,8 @@ async def handle_stream_generate(
         try:
             async for chunk in resp.aiter_bytes():
                 if chunk:
+                    if logger:
+                        logger.mark_first_token(request_id)
                     accumulated.append(chunk)
                     yield chunk  # stream to client immediately; accumulate for post-processing
         except httpx.TimeoutException:

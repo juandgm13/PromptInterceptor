@@ -15,9 +15,83 @@ import shutil
 import httpx
 
 from .config import get_config, effective_context_size, is_strata, strata_auth_headers
+from . import gpu_telemetry
 
 # Max in-flight request timers kept in memory (see TrafficLogger.start_timer).
 _MAX_TIMERS = 512
+
+# A request whose model load took longer than this paid a cold start (badge in the dashboard).
+_COLD_LOAD_MS = 500
+
+
+def _num(value: Any) -> Optional[float]:
+    """value as a float when it is a real number (bool excluded), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def extract_perf(
+    body: Optional[Dict[str, Any]],
+    duration_ms: Optional[int] = None,
+    ttft_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Speed figures of one response, from what the backend reported or, failing that, the proxy's clocks.
+
+    Keys (each only when it can be worked out; nothing is guessed as 0):
+      gen_tok_s      answer speed. Ollama: eval_count / eval_duration; Strata: timings.predicted_per_second;
+                     else completion tokens / (duration - TTFT), with estimated=True
+      prefill_tok_s  prompt reading speed. Ollama: prompt_eval_count / prompt_eval_duration; Strata:
+                     timings.prompt_per_second
+      ttft_ms        time to the first byte from the backend (measured on streams); Ollama non-stream:
+                     load_duration + prompt_eval_duration
+      load_ms, cold  Ollama's model load time, and whether it was a cold start
+      cached_tokens  prompt tokens served from cache (Strata cache_n, Anthropic cache_read_input_tokens,
+                     OpenAI prompt_tokens_details.cached_tokens)
+    """
+    perf: Dict[str, Any] = {}
+    if not isinstance(body, dict):
+        body = {}
+    ns = 1e9
+    eval_n, eval_d = _num(body.get("eval_count")), _num(body.get("eval_duration"))
+    if eval_n and eval_d:
+        perf["gen_tok_s"] = round(eval_n / (eval_d / ns), 1)
+    p_n, p_d = _num(body.get("prompt_eval_count")), _num(body.get("prompt_eval_duration"))
+    if p_n and p_d:
+        perf["prefill_tok_s"] = round(p_n / (p_d / ns), 1)
+    load = _num(body.get("load_duration"))
+    if load is not None:
+        perf["load_ms"] = round(load / 1e6)
+        perf["cold"] = perf["load_ms"] > _COLD_LOAD_MS
+
+    timings = body.get("timings") if isinstance(body.get("timings"), dict) else {}
+    if "gen_tok_s" not in perf and _num(timings.get("predicted_per_second")):
+        perf["gen_tok_s"] = round(_num(timings["predicted_per_second"]), 1)
+    if "prefill_tok_s" not in perf and _num(timings.get("prompt_per_second")):
+        perf["prefill_tok_s"] = round(_num(timings["prompt_per_second"]), 1)
+
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    for cached in (timings.get("cache_n"), usage.get("cache_read_input_tokens"), details.get("cached_tokens")):
+        if _num(cached) is not None:
+            perf["cached_tokens"] = int(cached)
+            break
+
+    if ttft_ms is not None:
+        perf["ttft_ms"] = int(ttft_ms)
+    elif p_d is not None and duration_ms is not None:
+        perf["ttft_ms"] = round(((load or 0) + p_d) / 1e6)
+
+    if "gen_tok_s" not in perf and duration_ms is not None:
+        completion = (_num(body.get("eval_count")) or _num(usage.get("completion_tokens"))
+                      or _num(usage.get("output_tokens")))
+        gen_ms = duration_ms - (perf.get("ttft_ms") or 0)
+        # a short answer gives a meaningless rate, so only from a few tokens and 50 ms of generation
+        if completion and completion >= 4 and gen_ms >= 50:
+            perf["gen_tok_s"] = round(completion / (gen_ms / 1000), 1)
+            perf["estimated"] = True
+    return perf
+
 
 # Base64 signatures of the image formats vision models accept. Ollama's native
 # API sends bare base64 (no data: URI), so the MIME type must be sniffed.
@@ -237,6 +311,8 @@ class TrafficLogger:
         self.max_log_files = self.config.max_log_files
         # request_id -> monotonic timestamp taken just before forwarding to Ollama
         self._forward_start: Dict[str, float] = {}
+        # request_id -> monotonic timestamp of the first byte received from the backend (streams)
+        self._first_token: Dict[str, float] = {}
         self._ensure_log_dir()
 
     def _ensure_log_dir(self):
@@ -277,6 +353,17 @@ class TrafficLogger:
         while len(self._forward_start) >= _MAX_TIMERS:
             del self._forward_start[next(iter(self._forward_start))]
         self._forward_start[request_id] = time.monotonic()
+
+    def mark_first_token(self, request_id: Optional[str]) -> None:
+        """Mark the first byte received from the backend for this request (time to first token).
+
+        Only the first call per request counts; log_response turns it into _perf.ttft_ms.
+        """
+        if not request_id or request_id in self._first_token or request_id not in self._forward_start:
+            return
+        while len(self._first_token) >= _MAX_TIMERS:
+            del self._first_token[next(iter(self._first_token))]
+        self._first_token[request_id] = time.monotonic()
 
     def _truncate_body(self, body: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """Truncate large bodies for logging."""
@@ -439,9 +526,15 @@ class TrafficLogger:
             "response_headers": self._get_headers_for_log(headers),
             "response_body": self._truncate_body(body),
         }
-        started = self._forward_start.get(request_id)
+        started = self._forward_start.pop(request_id, None)
+        first = self._first_token.pop(request_id, None)
+        duration_ms: Optional[int] = None
+        ttft_ms: Optional[int] = None
         if started is not None:
-            log_entry["_duration_ms"] = round((time.monotonic() - started) * 1000)
+            duration_ms = round((time.monotonic() - started) * 1000)
+            log_entry["_duration_ms"] = duration_ms
+            if first is not None:
+                ttft_ms = round((first - started) * 1000)
         if correction_applied:
             log_entry["_correction_applied"] = correction_applied
         if error_hint:
@@ -456,6 +549,13 @@ class TrafficLogger:
         token_usage = self._extract_token_usage(token_src, model_name)
         if token_usage:
             log_entry["_tokens_usage"] = token_usage
+        if 200 <= status_code < 300 and isinstance(token_src, dict):
+            perf = extract_perf(token_src, duration_ms, ttft_ms)
+            if perf:
+                log_entry["_perf"] = perf
+        gpu = gpu_telemetry.latest_snapshot()
+        if gpu and started is not None:
+            log_entry["_gpu"] = gpu
         # Ensure request_id is always present
         log_entry["request_id"] = request_id
 

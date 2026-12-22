@@ -7,6 +7,7 @@ handling intercepted requests.
 
 import json
 import os
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, APIRouter, Body
 from fastapi.staticfiles import StaticFiles
@@ -18,12 +19,21 @@ from .interceptor import interceptor
 from .logger import TrafficLogger, extract_images, strip_images
 from .rules_engine import RuleEngine
 from .health import check_proxy_health, check_target_health, get_models, get_status
+from . import gpu_telemetry
 
 # ---------------------------------------------------------------------------
 # App & shared singletons
 # ---------------------------------------------------------------------------
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Sample the GPU while the dashboard runs, so each logged response also records the GPU's state."""
+    gpu_telemetry.get_sampler()
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="PromptInterceptor Dashboard",
     description="Dashboard for PromptInterceptor - Ollama Traffic Interceptor for AI Clients",
     version=__version__,
@@ -78,7 +88,12 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
   .btn-mode{padding:6px 14px;border:1px solid #333;border-radius:4px;cursor:pointer;
             font-size:.85em;background:#16213e;color:#888;margin-right:6px}
   .btn-mode.active{background:#0d3b66;color:#4fc3f7;border-color:#4fc3f7}
-  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:20px}
+  .stat-sub{color:#9a9ac0;font-size:.8em;margin-top:2px}
+  .spark{display:block;margin:6px auto 0}
+  .gpu-line{font-size:1.25em;color:#4fc3f7;white-space:nowrap}
+  .gpu-line + .gpu-line{margin-top:6px;padding-top:6px;border-top:1px solid #2a2a4e}
+  .cold{background:#10304a;color:#8fd3ff;border:1px solid #1d4f75;font-size:.72em}
   .stat{background:#16213e;border-radius:8px;padding:16px;text-align:center}
   .stat-value{font-size:2em;color:#4fc3f7}
   .stat-label{color:#888;font-size:.82em;margin-top:4px}
@@ -236,6 +251,15 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
         <span>%</span>
       </div>
     </div>
+    <div class="stat" title="Answer speed (tok/s) of the last 20 responses that report it">
+      <div class="stat-value" id="stat-toks">-</div>
+      <div class="stat-label">Avg tok/s (last 20)</div>
+      <div id="stat-toks-spark"></div>
+    </div>
+    <div class="stat" id="stat-gpu-box" style="display:none">
+      <div id="stat-gpu"></div>
+      <div class="stat-label" id="stat-gpu-label">GPU</div>
+    </div>
   </div>
 
   <!-- Pending Intercepts -->
@@ -306,9 +330,9 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <table>
       <thead><tr>
-        <th>Time</th><th>Method</th><th>Path</th><th>Model</th><th>Tokens / Ctx%</th><th>GPU</th><th>Prompt</th><th>Response</th><th>Duration</th><th>Status</th><th></th>
+        <th>Time</th><th>Method</th><th>Path</th><th>Model</th><th>Tokens / Ctx%</th><th>GPU</th><th>Prompt</th><th>Response</th><th title="Answer speed; hover for time to first token, prompt speed and cached tokens">tok/s</th><th>Duration</th><th>Status</th><th></th>
       </tr></thead>
-      <tbody id="logs-body"><tr><td colspan="11" class="empty">Loading...</td></tr></tbody>
+      <tbody id="logs-body"><tr><td colspan="12" class="empty">Loading...</td></tr></tbody>
     </table>
   </div>
 
@@ -346,6 +370,10 @@ _DASHBOARD_HTML = """<!DOCTYPE html>
     </div>
     <div id="modal-token-banner" style="display:none;background:#0a1222;border:1px solid #1a2a4a;border-radius:5px;padding:7px 12px;margin-bottom:12px;color:#4fc3f7;font-size:.82em">
       &#x1F4CA; Tokens: <span id="modal-token-text"></span>
+    </div>
+    <div id="modal-perf-banner" style="display:none;background:#0a1222;border:1px solid #1a2a4a;border-radius:5px;padding:7px 12px;margin-bottom:12px;color:#9fe3a0;font-size:.82em">
+      &#x26A1; Performance: <span id="modal-perf-text"></span>
+      <div id="modal-gpu-text" style="color:#9a9ac0;margin-top:3px"></div>
     </div>
     <div id="modal-error-banner" style="display:none;background:#1a0a0a;border:1px solid #4a1a1a;border-radius:5px;padding:10px 14px;margin-bottom:12px;color:#f55;font-size:.83em">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
@@ -898,6 +926,17 @@ function showRaw(id) {
     tokenBanner.style.display = 'none';
   }
 
+  const perfBanner = document.getElementById('modal-perf-banner');
+  const perfParts = perfSummary(l._perf, ttu);
+  const gpuText = gpuSnapshotText(l._gpu);
+  if (perfParts.length || gpuText) {
+    document.getElementById('modal-perf-text').innerHTML = perfParts.length ? perfParts.join(' &nbsp;|&nbsp; ') : '<span class="empty">-</span>';
+    document.getElementById('modal-gpu-text').innerHTML = gpuText ? '&#x1F321; GPU when it finished: ' + gpuText : '';
+    perfBanner.style.display = '';
+  } else {
+    perfBanner.style.display = 'none';
+  }
+
   // --- Error banner ---
   const errorBanner = document.getElementById('modal-error-banner');
   const sc = l.status_code;
@@ -1032,11 +1071,121 @@ function vramText(tu) {
   return tu && tu.size_vram ? Math.round(tu.size_vram / 1024 / 1024) + ' MB VRAM' : '';
 }
 
+// ---- Speed and GPU helpers ----
+function fmtMs(ms) { return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s'; }
+function fmtInt(n) { return Number(n).toLocaleString('en-US'); }
+function toksColor(v) { return v >= 20 ? '#7dcc7d' : v >= 5 ? '#ffa040' : '#f55'; }
+function tempColor(t) { return t >= 88 ? '#f55' : t >= 80 ? '#ffa040' : '#4fc3f7'; }
+function gib(bytes) { return (bytes / 1073741824).toFixed(1); }
+
+function perfSummary(p, tu) {
+  const parts = [];
+  if (!p) return parts;
+  if (p.ttft_ms != null) parts.push('TTFT ' + fmtMs(p.ttft_ms));
+  if (p.prefill_tok_s != null) parts.push('Prompt ' + fmtInt(Math.round(p.prefill_tok_s)) + ' tok/s');
+  if (p.gen_tok_s != null) parts.push('<span style="color:' + toksColor(p.gen_tok_s) + '">Answer ' + (p.estimated ? '~' : '') + p.gen_tok_s.toFixed(1) + ' tok/s</span>' + (p.estimated ? ' <small>(estimated from duration)</small>' : ''));
+  if (p.load_ms != null && p.load_ms > 0) parts.push((p.cold ? '&#x2744; ' : '') + 'Model load ' + fmtMs(p.load_ms));
+  if (p.cached_tokens != null) parts.push('Cached ' + fmtInt(p.cached_tokens) + (tu && tu.prompt_tokens ? ' / ' + fmtInt(tu.prompt_tokens) : '') + ' prompt tokens');
+  return parts;
+}
+
+function perfTooltip(p) {
+  if (!p) return '';
+  const parts = [];
+  if (p.ttft_ms != null) parts.push('First token: ' + fmtMs(p.ttft_ms));
+  if (p.prefill_tok_s != null) parts.push('Prompt: ' + Math.round(p.prefill_tok_s) + ' tok/s');
+  if (p.cached_tokens != null) parts.push('Cached: ' + p.cached_tokens + ' tokens');
+  if (p.load_ms) parts.push('Model load: ' + fmtMs(p.load_ms));
+  if (p.estimated) parts.push('Answer speed estimated from the duration');
+  return parts.join(' | ');
+}
+
+function gpuReadingText(g) {
+  const parts = [];
+  if (g.temp != null) parts.push('<span style="color:' + tempColor(g.temp) + '">' + Math.round(g.temp) + ' &deg;C</span>');
+  if (g.util != null) parts.push(Math.round(g.util) + ' %');
+  if (g.power != null) parts.push(Math.round(g.power) + ' W');
+  if (g.mem_used != null) parts.push(gib(g.mem_used) + (g.mem_total ? '/' + gib(g.mem_total) : '') + ' GB');
+  return parts.join(' &middot; ');
+}
+
+function gpuSnapshotText(snap) {
+  if (!snap || !snap.gpus || !snap.gpus.length) return '';
+  const many = snap.gpus.length > 1;
+  return snap.gpus.map(g => (many ? 'GPU ' + g.index + ': ' : '') + gpuReadingText(g)).join(' &nbsp;|&nbsp; ');
+}
+
+// Inline SVG sparkline; null values leave a gap. max fixes the top of the scale (e.g. 100 for %).
+function sparkline(values, w, h, color, max) {
+  const vals = (values || []);
+  const nums = vals.filter(v => v != null);
+  if (nums.length < 2) return '';
+  const top = max != null ? max : Math.max(...nums) || 1;
+  const step = w / Math.max(vals.length - 1, 1);
+  let d = '', pen = false;
+  vals.forEach((v, i) => {
+    if (v == null) { pen = false; return; }
+    const x = (i * step).toFixed(1), y = (h - 1 - (Math.min(v, top) / top) * (h - 2)).toFixed(1);
+    d += (pen ? 'L' : 'M') + x + ' ' + y + ' ';
+    pen = true;
+  });
+  return '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '"><path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.5"/></svg>';
+}
+
+function renderToksStat(logs) {
+  const speeds = logs.filter(l => l._perf && l._perf.gen_tok_s != null).slice(-20).map(l => l._perf.gen_tok_s);
+  const el = document.getElementById('stat-toks');
+  if (!speeds.length) {
+    el.textContent = '-'; el.style.color = '';
+    document.getElementById('stat-toks-spark').innerHTML = '';
+    return;
+  }
+  const avg = speeds.reduce((a, b) => a + b, 0) / speeds.length;
+  el.textContent = avg.toFixed(1);
+  el.style.color = toksColor(avg);
+  document.getElementById('stat-toks-spark').innerHTML = sparkline(speeds, 120, 22, '#7dcc7d');
+}
+
+async function loadGpu() {
+  try {
+    const r = await fetch('/api/gpu');
+    const data = await r.json();
+    const box = document.getElementById('stat-gpu-box');
+    if (data.remote) {
+      document.getElementById('stat-gpu').innerHTML = '<div class="gpu-line" style="color:#9a9ac0">&#x1F5A5; Remote GPU</div>' +
+        '<div class="stat-sub">No telemetry: Ollama runs on ' + esc(data.target_host || 'another computer') +
+        ', and its API does not report GPU temperature or load</div>';
+      document.getElementById('stat-gpu-label').textContent = 'GPU';
+      document.getElementById('stat-gpu-label').title = 'Speed figures (tok/s, TTFT) still work: they come from the responses';
+      box.style.display = '';
+      return;
+    }
+    if (!data.available || !data.gpus || !data.gpus.length) { box.style.display = 'none'; return; }
+    const many = data.gpus.length > 1;
+    document.getElementById('stat-gpu').innerHTML = data.gpus.map(g => {
+      const head = [];
+      if (g.temp != null) head.push('<span style="color:' + tempColor(g.temp) + '">' + Math.round(g.temp) + ' &deg;C</span>');
+      if (g.util != null) head.push(Math.round(g.util) + ' %');
+      const sub = [];
+      if (g.mem_used != null) sub.push('VRAM ' + gib(g.mem_used) + (g.mem_total ? '/' + gib(g.mem_total) : '') + ' GB');
+      if (g.power != null) sub.push(Math.round(g.power) + ' W');
+      return '<div class="gpu-line">' + (many ? '<small style="color:#888">GPU ' + g.index + ' </small>' : '') + (head.join(' &middot; ') || '-') +
+        '<div class="stat-sub">' + sub.join(' &middot; ') + '</div>' +
+        sparkline(g.history && g.history.util, 120, 22, '#4fc3f7', 100) + '</div>';
+    }).join('');
+    const name = !many && data.gpus[0].name ? data.gpus[0].name : 'GPU';
+    document.getElementById('stat-gpu-label').textContent = name + ' (load, last minute)';
+    document.getElementById('stat-gpu-label').title = 'Read from ' + data.source;
+    box.style.display = '';
+  } catch (e) { /* the card stays as it was */ }
+}
+
 function renderLogsTable(logs) {
   const tbody = document.getElementById('logs-body');
   document.getElementById('stat-requests').textContent = logs.length;
+  renderToksStat(logs);
   if (!logs.length) {
-    tbody.innerHTML = '<tr><td colspan="11" class="empty">No requests yet.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="12" class="empty">No requests yet.</td></tr>';
     document.getElementById('stat-ctx').textContent = '-';
     document.getElementById('stat-ctx').style.color = '';
     document.getElementById('ctx-warn-banner').style.display = 'none';
@@ -1168,6 +1317,12 @@ function renderLogsTable(logs) {
       durCell = '<span style="color:' + durColor + '">' + durStr + '</span>';
     }
     const offloadCell = offloadLabel(tu?.offload) || '<span class="empty">-</span>';
+    const pf = l._perf;
+    let toksCell = '<span class="empty">-</span>';
+    if (pf && pf.gen_tok_s != null) {
+      toksCell = '<span style="color:' + toksColor(pf.gen_tok_s) + '">' + (pf.estimated ? '~' : '') + pf.gen_tok_s.toFixed(1) + '</span>';
+    }
+    if (pf && pf.cold) toksCell += ' <span class="badge cold" title="The model was loaded for this request">&#x2744; cold</span>';
     const awaiting = l.type !== 'response';
     return `<tr${awaiting ? ' class="awaiting" title="Waiting for response"' : ''}>
       <td>${ts}</td>
@@ -1178,6 +1333,7 @@ function renderLogsTable(logs) {
       <td style="white-space:nowrap;font-size:.85em" title="${esc(vramText(tu))}">${offloadCell}</td>
       <td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${imgBadge}${esc(preview)}</td>
       <td style="max-width:300px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${respPreview}</td>
+      <td style="white-space:nowrap;text-align:right;font-size:.85em" title="${esc(perfTooltip(pf))}">${toksCell}</td>
       <td style="white-space:nowrap;text-align:right;font-size:.85em">${durCell}</td>
       <td>${typeTag} ${statusCode} ${overflowBadge} ${corrBadge} ${ctxBadge} ${interceptBadge}</td>
       <td style="white-space:nowrap"><button class="link-show" onclick="showRaw('${esc(String(cacheKey))}')">show</button>${delBtn}</td>
@@ -1219,7 +1375,7 @@ async function loadLogs() {
     renderLogsTable(data.logs || []);
   } catch(e) {
     const tb = document.getElementById('logs-body');
-    tb.innerHTML = '<tr><td colspan="11" id="_logs-err"></td></tr>';
+    tb.innerHTML = '<tr><td colspan="12" id="_logs-err"></td></tr>';
     document.getElementById('_logs-err').textContent = 'Error: ' + e.message;
   }
 }
@@ -1502,6 +1658,8 @@ document.getElementById('show-discovery').checked = _showDiscovery;
 refreshAll();
 setInterval(refreshAll, 5000);
 setInterval(loadPending, 1000);
+loadGpu();
+setInterval(loadGpu, 2000);
 </script>
 
 <div id="ctx-toast">
@@ -1560,6 +1718,13 @@ async def status():
 @router.get("/health")
 async def health():
     return await check_proxy_health()
+
+
+@router.get("/gpu")
+async def api_gpu():
+    """GPU load, temperature, power and VRAM with a minute of history (nvidia-smi, or Strata's /metrics)."""
+    sampler = gpu_telemetry.get_sampler()
+    return JSONResponse(sampler.view() if sampler is not None else {"available": False, "remote": False, "gpus": []})
 
 
 @router.get("/target-health")
@@ -1774,6 +1939,7 @@ async def intercept_resume(request_id: str):
 
 # Include the API router
 app.include_router(router)
+
 
 # Mount static files directory (created lazily)
 _static_dir = os.path.join(os.path.dirname(__file__), "static")
